@@ -1,0 +1,37 @@
+# ============================================================
+#  Keil MDK (uVision5) + VSCode 工程的 Git 忽略规则
+#  本文件放在工程根目录（stm32f103_multi_function_board/）
+#  注意：.gitignore 不支持行尾注释，# 必须独占一行
+# ============================================================
+
+# ---- 1. Keil 编译产物（每次编译自动生成，不要上传） ----
+mdk/Objects/
+mdk/Listings/
+mdk/DebugConfig/
+
+# 安全网：万一这些文件出现在别处，也一并忽略
+*.axf
+*.o
+*.crf
+*.d
+*.dep
+*.lnp
+*.sct
+*.map
+*.lst
+*.htm
+*.build_log.htm
+
+# ---- 2. Keil 个人文件（每台电脑不同，打开工程会自动重建） ----
+# uvoptx = 工程选项（含个人断点/监视窗口等调试状态）
+# uvguix = 界面布局
+*.uvoptx
+*.uvguix.*
+
+# ---- 3. VSCode 插件生成的文件（含本机绝对路径，不能共享） ----
+.vscode/
+
+# ---- 4. 系统 / 编辑器垃圾文件 ----
+Thumbs.db
+Desktop.ini
+.DS_Store
