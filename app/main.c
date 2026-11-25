@@ -9,6 +9,20 @@
 #include "main.h"
 #include <stdio.h>
 
+#include "usbd_core.h"
+#include "usbd_cdc.h"
+#include "usbd_cdc_if.h"
+#include "usbd_desc.h"
+
+/* USB device handle -- used by the CDC interface layer and the main loop. */
+USBD_HandleTypeDef hUsbDeviceFS;
+
+/*==============================================================================
+ *  Function: static void usb_cdc_init(void)
+ *  brief:    Bring up the USB FS device as a CDC virtual COM port.
+ *============================================================================*/
+static void usb_cdc_init(void);
+
 /*==============================================================================
  *  Function: int main(void)
  *  brief:    Initialize the board and run the main polling loop.
@@ -25,6 +39,7 @@ int main(void)
   bsp_sysclock_init();
   bsp_gpio_init();
   bsp_uart_init();
+  usb_cdc_init();                        /* enumerates as a virtual COM port */
   app_button_init();
 
   /* Sine demo: TIM4 produces a 1ms tick, one JustFloat frame per tick.
@@ -39,8 +54,19 @@ int main(void)
   while (1)
   {
       uint8_t id, evt;
+      uint16_t cdc_len;
+      static uint8_t cdc_buf[64];
       static uint32_t button_tick_count;
       static uint32_t led_toggle_tick_count;
+
+      /* USB CDC echo: drain the RX ring, queue the bytes back, then let the
+         USB core send at most one packet. All three calls are non-blocking. */
+      cdc_len = CDC_Read(cdc_buf, (uint16_t)sizeof(cdc_buf));
+      if (cdc_len > 0U)
+      {
+          (void)CDC_Write(cdc_buf, cdc_len);
+      }
+      CDC_Flush();
 
       /* Button scan every 20ms (20 x 1ms tick). */
       if(bsp_get_tick() - button_tick_count >= 20)
@@ -71,6 +97,46 @@ int main(void)
                         (evt == BTN_EVT_SHORT) ? "SHORT" : "LONG"); */
           }
       }
+  }
+}
+
+/*==============================================================================
+ *  Function: static void usb_cdc_init(void)
+ *  brief:    Initialize the device, attach the CDC class and start the core.
+ *            The device becomes visible to the host only after USBD_Start().
+ *============================================================================*/
+static void usb_cdc_init(void)
+{
+  GPIO_InitTypeDef gpio = {0};
+
+  /* The board's D+ 1.5k pull-up is hard-wired, so an MCU reset alone does
+     not make the host see a disconnect. Pull D+ low for 50ms to force one,
+     then release it; HAL_PCD_MspInit puts PA12 back into USB AF mode and
+     the pull-up creates a fresh connect. */
+  __HAL_RCC_GPIOA_CLK_ENABLE();
+  gpio.Pin = GPIO_PIN_12;
+  gpio.Mode = GPIO_MODE_OUTPUT_PP;
+  gpio.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOA, &gpio);
+  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_12, GPIO_PIN_RESET);
+  HAL_Delay(50);
+  HAL_GPIO_DeInit(GPIOA, GPIO_PIN_12);
+
+  if (USBD_Init(&hUsbDeviceFS, &CDC_Desc, 0U) != USBD_OK)
+  {
+      Error_Handler();
+  }
+  if (USBD_RegisterClass(&hUsbDeviceFS, &USBD_CDC) != USBD_OK)
+  {
+      Error_Handler();
+  }
+  if (USBD_CDC_RegisterInterface(&hUsbDeviceFS, &USBD_CDC_fops) != USBD_OK)
+  {
+      Error_Handler();
+  }
+  if (USBD_Start(&hUsbDeviceFS) != USBD_OK)
+  {
+      Error_Handler();
   }
 }
 

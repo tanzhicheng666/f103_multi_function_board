@@ -7,3 +7,6 @@
 - dap-link
 - uart
 - bootloader
+
+### record
+- 2026-11-22, learning the usb feature, how to connect with laptop.

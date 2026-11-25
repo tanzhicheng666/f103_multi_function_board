@@ -1,0 +1,7 @@
+*** Using Compiler 'V5.06 update 7 (build 960)', folder: 'D:\04_software\02_professional\17_KEIL536\ARM\ARMCC\Bin'
+Build target 'f103_multi_function'
+compiling main.c...
+linking...
+Program Size: Code=24316 RO-data=724 RW-data=468 ZI-data=5756  
+".\Objects\f103_multi_function.axf" - 0 Error(s), 0 Warning(s).
+Build Time Elapsed:  00:00:01

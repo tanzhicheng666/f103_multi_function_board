@@ -59,7 +59,7 @@
 /* External variables --------------------------------------------------------*/
 
 /* USER CODE BEGIN EV */
-
+extern PCD_HandleTypeDef hpcd_USB_FS;
 /* USER CODE END EV */
 
 /******************************************************************************/
@@ -218,6 +218,15 @@ void USART1_IRQHandler(void)
 void TIM4_IRQHandler(void)
 {
   HAL_TIM_IRQHandler(&htim4);
+}
+
+/**
+  * @brief USB low priority / CAN1 RX0 interrupt entry.
+  *        Without it the first USB interrupt lands in Default_Handler.
+  */
+void USB_LP_CAN1_RX0_IRQHandler(void)
+{
+  HAL_PCD_IRQHandler(&hpcd_USB_FS);
 }
 
 /* USER CODE END 1 */
