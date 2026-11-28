@@ -341,6 +341,28 @@ void USBD_Free(void *p)          { (void)p; }
 
 注意：静态池只适合“同一时刻只有一个类实例”的场景；CDC 用足够了。
 
+### 5.2 CDC / HID 宏切换
+
+`usbd_conf.h` 里保留了两个类选择宏：
+
+```c
+#define USB_USE_CDC   0
+#define USB_USE_HID   1
+
+#if ((USB_USE_CDC + USB_USE_HID) != 1)
+#error "Enable exactly one USB class: USB_USE_CDC or USB_USE_HID"
+#endif
+```
+
+同一时刻只能有一个为 1。CDC 和 HID 的代码都保留，切换只改这两个宏：
+
+- `USBD_MAX_NUM_INTERFACES`（CDC 2 / HID 1）
+- `usbd_conf.c` 的 PMA 分配
+- `usbd_desc.c` 的 PID、产品/配置/接口字符串
+- `main.c` 的初始化分支和主循环任务
+
+切回 CDC 时把 `USB_USE_CDC` 改 1、`USB_USE_HID` 改 0，重新编译即可。
+
 ---
 
 ## 6. usbd_conf.c：底层适配层
@@ -599,7 +621,7 @@ if (HAL_RCCEx_PeriphCLKConfig(&pclk) != HAL_OK)
 2. 导出符号改成自己的，例如：
 
 ```c
-extern USBD_DescriptorsTypeDef CDC_Desc;
+extern USBD_DescriptorsTypeDef USBD_Desc;
 ```
 
 3. F103 的 96 位 UID 地址（模板里是 F4 的地址）：
@@ -634,7 +656,7 @@ extern USBD_DescriptorsTypeDef CDC_Desc;
 ### 10.2 描述符表
 
 ```c
-USBD_DescriptorsTypeDef CDC_Desc =
+USBD_DescriptorsTypeDef USBD_Desc =
 {
     USBD_Class_DeviceDescriptor,
     USBD_Class_LangIDStrDescriptor,
@@ -924,7 +946,7 @@ app_button_init();
 ```c
 static void usb_cdc_init(void)
 {
-    if (USBD_Init(&hUsbDeviceFS, &CDC_Desc, 0U) != USBD_OK)
+    if (USBD_Init(&hUsbDeviceFS, &USBD_Desc, 0U) != USBD_OK)
     {
         Error_Handler();
     }
@@ -1409,7 +1431,7 @@ static void usb_cdc_init(void)
     HAL_Delay(50);
     HAL_GPIO_DeInit(GPIOA, GPIO_PIN_12);
 
-    USBD_Init(&hUsbDeviceFS, &CDC_Desc, 0U);
+    USBD_Init(&hUsbDeviceFS, &USBD_Desc, 0U);
     USBD_RegisterClass(&hUsbDeviceFS, &USBD_CDC);
     USBD_CDC_RegisterInterface(&hUsbDeviceFS, &USBD_CDC_fops);
     USBD_Start(&hUsbDeviceFS);

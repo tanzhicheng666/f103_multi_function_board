@@ -35,7 +35,9 @@
 
 /* Exported macro ------------------------------------------------------------*/
 /* Exported functions ------------------------------------------------------- */
-extern USBD_DescriptorsTypeDef CDC_Desc;
+/* Class-independent descriptor table; the product string and PID are
+   selected by USB_USE_CDC / USB_USE_HID in usbd_conf.h. */
+extern USBD_DescriptorsTypeDef USBD_Desc;
 
 #endif /* __USBD_DESC_H */
 

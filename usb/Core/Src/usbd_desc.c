@@ -27,15 +27,26 @@
 /* Private typedef -----------------------------------------------------------*/
 /* Private define ------------------------------------------------------------*/
 #define USBD_VID                      0x0483  /* STMicroelectronics */
-#define USBD_PID                      0x5740  /* Virtual COM Port */
 #define USBD_LANGID_STRING            0x0409  /* English (United States) */
 #define USBD_MANUFACTURER_STRING      "Tim"
+
+#if USB_USE_CDC
+#define USBD_PID                      0x5740  /* Virtual COM Port */
 #define USBD_PRODUCT_HS_STRING        "F103 Multi Function Board"
 #define USBD_PRODUCT_FS_STRING        "F103 Multi Function Board"
 #define USBD_CONFIGURATION_HS_STRING  "CDC Config"
 #define USBD_INTERFACE_HS_STRING      "CDC Interface"
 #define USBD_CONFIGURATION_FS_STRING  "CDC Config"
 #define USBD_INTERFACE_FS_STRING      "CDC Interface"
+#elif USB_USE_HID
+#define USBD_PID                      0x5741  /* HID mouse */
+#define USBD_PRODUCT_HS_STRING        "F103 HID Mouse"
+#define USBD_PRODUCT_FS_STRING        "F103 HID Mouse"
+#define USBD_CONFIGURATION_HS_STRING  "HID Config"
+#define USBD_INTERFACE_HS_STRING      "HID Interface"
+#define USBD_CONFIGURATION_FS_STRING  "HID Config"
+#define USBD_INTERFACE_FS_STRING      "HID Interface"
+#endif
 
 /* Private macro -------------------------------------------------------------*/
 /* Private function prototypes -----------------------------------------------*/
@@ -51,7 +62,7 @@ uint8_t *USBD_Class_USRStringDesc(USBD_SpeedTypeDef speed, uint8_t idx, uint16_t
 #endif /* USBD_SUPPORT_USER_STRING_DESC */
 
 /* Private variables ---------------------------------------------------------*/
-USBD_DescriptorsTypeDef CDC_Desc =
+USBD_DescriptorsTypeDef USBD_Desc =
 {
   USBD_Class_DeviceDescriptor,
   USBD_Class_LangIDStrDescriptor,

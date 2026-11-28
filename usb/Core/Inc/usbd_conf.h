@@ -45,7 +45,21 @@ extern "C" {
   * @{
   */
 
-#define USBD_MAX_NUM_INTERFACES               2U
+/* ---- USB class selection ------------------------------------------------
+   Set exactly one to 1; the other must stay 0. Both code paths are kept,
+   so switching between CDC and HID is a one-line change. */
+#define USB_USE_CDC                           0
+#define USB_USE_HID                           1
+
+#if ((USB_USE_CDC + USB_USE_HID) != 1)
+#error "Enable exactly one USB class: USB_USE_CDC or USB_USE_HID"
+#endif
+
+#if USB_USE_CDC
+#define USBD_MAX_NUM_INTERFACES               2U   /* communication + data */
+#else
+#define USBD_MAX_NUM_INTERFACES               1U   /* one HID interface */
+#endif
 #define USBD_MAX_NUM_CONFIGURATION            1U
 #define USBD_MAX_STR_DESC_SIZ                 0x100U
 #define USBD_SUPPORT_USER_STRING_DESC         0U

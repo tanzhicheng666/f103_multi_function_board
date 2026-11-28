@@ -27,13 +27,16 @@
 /* Private defines -----------------------------------------------------------*/
 /* PMA (packet memory) layout, byte offsets inside the 512-byte PMA.
    BTABLE occupies 0x00..0x3F (8 endpoints x 8 bytes), matching the ST HAL
-   CDC example. EP0 OUT/IN and EP1 IN/OUT are 64 bytes, EP2 IN (command)
-   is 8 bytes. */
+   examples. EP0 OUT/IN and EP1 IN are common to both classes. */
 #define PMA_EP0_OUT_ADDR      0x40U
 #define PMA_EP0_IN_ADDR       0x80U
 #define PMA_EP1_IN_ADDR       0xC0U
+
+#if USB_USE_CDC
+/* CDC data EP1 OUT and command EP2 IN. */
 #define PMA_EP2_IN_ADDR       0x100U
 #define PMA_EP1_OUT_ADDR      0x110U
+#endif
 
 /* Private variables ---------------------------------------------------------*/
 PCD_HandleTypeDef hpcd_USB_FS;
@@ -88,10 +91,12 @@ USBD_StatusTypeDef USBD_LL_Init(USBD_HandleTypeDef *pdev)
                               PMA_EP0_IN_ADDR);
     (void)HAL_PCDEx_PMAConfig(&hpcd_USB_FS, 0x81U, PCD_SNG_BUF,
                               PMA_EP1_IN_ADDR);
+#if USB_USE_CDC
     (void)HAL_PCDEx_PMAConfig(&hpcd_USB_FS, 0x82U, PCD_SNG_BUF,
                               PMA_EP2_IN_ADDR);
     (void)HAL_PCDEx_PMAConfig(&hpcd_USB_FS, 0x01U, PCD_SNG_BUF,
                               PMA_EP1_OUT_ADDR);
+#endif
 
     return USBD_OK;
 }
