@@ -340,7 +340,7 @@
               <MiscControls></MiscControls>
               <Define>USE_HAL_DRIVER,STM32F103xB</Define>
               <Undefine></Undefine>
-              <IncludePath>..\algorithm;..\app;..\bsp;..\cmsis\device;..\cmsis\include;..\common;..\sdk\Inc\Legacy;..\sdk\Inc;..\usb\Core\Inc;..\usb\Class\CDC\Inc</IncludePath>
+              <IncludePath>..\algorithm;..\app;..\bsp;..\cmsis\device;..\cmsis\include;..\common;..\sdk\Inc\Legacy;..\sdk\Inc;..\usb\Core\Inc;..\usb\Class\CDC\Inc;..\usb\Class\HID\Inc</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
