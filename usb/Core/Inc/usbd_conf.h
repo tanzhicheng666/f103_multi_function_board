@@ -48,8 +48,8 @@ extern "C" {
 /* ---- USB class selection ------------------------------------------------
    Set exactly one to 1; the other must stay 0. Both code paths are kept,
    so switching between CDC and HID is a one-line change. */
-#define USB_USE_CDC                           0
-#define USB_USE_HID                           1
+#define USB_USE_CDC                           1
+#define USB_USE_HID                           0
 
 #if ((USB_USE_CDC + USB_USE_HID) != 1)
 #error "Enable exactly one USB class: USB_USE_CDC or USB_USE_HID"

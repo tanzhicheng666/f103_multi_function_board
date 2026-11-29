@@ -30,7 +30,7 @@
 #include "usbd_cdc_if.h"
 
 /* Private define ------------------------------------------------------------*/
-#define CDC_RX_BUF_SIZE        256U
+#define CDC_RX_BUF_SIZE        512U
 #define CDC_TX_BUF_SIZE        512U
 #define CDC_RX_PACKET_SIZE     64U
 #define CDC_TX_STAGE_SIZE      64U
@@ -50,6 +50,10 @@ static uint8_t           g_rx_buf[CDC_RX_BUF_SIZE];
 static volatile uint16_t g_rx_head;
 static volatile uint16_t g_rx_tail;
 
+/* 1 = OUT endpoint not re-armed because the RX ring is nearly full. The host
+   then sees NAK and throttles instead of the ring wrapping and losing data. */
+static volatile uint8_t  g_rx_paused;
+
 /* TX ring: main loop only. The staging buffer is what the USB core reads. */
 static uint8_t           g_tx_buf[CDC_TX_BUF_SIZE];
 static uint16_t          g_tx_head;
@@ -63,6 +67,10 @@ static USBD_CDC_LineCodingTypeDef g_line_coding =
     0x00U,      /* no parity */
     0x08U       /* 8 data bits */
 };
+
+/* Set by the USB ISR on SET_LINE_CODING; consumed by the main loop so the
+   UART can be reconfigured outside interrupt context. */
+static volatile uint8_t g_line_coding_changed;
 
 /* Private function prototypes -----------------------------------------------*/
 static int8_t CDC_Init(void);
@@ -100,6 +108,16 @@ static uint8_t cdc_tx_idle(void)
 }
 
 /*==============================================================================
+ *  Function: static uint16_t cdc_rx_free(void)
+ *  brief:    Free slots in the RX ring (one slot is always kept free).
+ *============================================================================*/
+static uint16_t cdc_rx_free(void)
+{
+    return (uint16_t)((CDC_RX_BUF_SIZE - 1U)
+                      - ((g_rx_tail - g_rx_head) & CDC_RX_BUF_MASK));
+}
+
+/*==============================================================================
  *  Function: static int8_t CDC_Init(void)
  *  brief:    Reset both rings when the host selects the configuration.
  *============================================================================*/
@@ -109,6 +127,8 @@ static int8_t CDC_Init(void)
     g_rx_tail = 0U;
     g_tx_head = 0U;
     g_tx_tail = 0U;
+    g_rx_paused = 0U;
+    g_line_coding_changed = 0U;
 
     /* The class calls USBD_LL_PrepareReceive() with hcdc->RxBuffer right after
        this callback, so the pointer must be valid now. */
@@ -128,6 +148,8 @@ static int8_t CDC_DeInit(void)
     g_rx_tail = 0U;
     g_tx_head = 0U;
     g_tx_tail = 0U;
+    g_rx_paused = 0U;
+    g_line_coding_changed = 0U;
 
     return (int8_t)USBD_OK;
 }
@@ -151,6 +173,7 @@ static int8_t CDC_Control(uint8_t cmd, uint8_t *pbuf, uint16_t length)
                 g_line_coding.format     = pbuf[4];
                 g_line_coding.paritytype = pbuf[5];
                 g_line_coding.datatype   = pbuf[6];
+                g_line_coding_changed    = 1U;
             }
             break;
 
@@ -182,8 +205,9 @@ static int8_t CDC_Control(uint8_t cmd, uint8_t *pbuf, uint16_t length)
 
 /*==============================================================================
  *  Function: static int8_t CDC_Receive(uint8_t *pbuf, uint32_t *Len)
- *  brief:    USB interrupt context. Copy the OUT packet into the RX ring and
- *            re-arm the endpoint. Bytes are dropped when the ring is full.
+ *  brief:    USB interrupt context. Copy the OUT packet into the RX ring.
+ *            Re-arm only while at least one packet of room remains; otherwise
+ *            leave the endpoint NAKed and let CDC_RxResume() re-arm it later.
  *============================================================================*/
 static int8_t CDC_Receive(uint8_t *pbuf, uint32_t *Len)
 {
@@ -204,10 +228,20 @@ static int8_t CDC_Receive(uint8_t *pbuf, uint32_t *Len)
         }
     }
 
-    /* This library version does not re-arm OUT automatically after DataOut. */
-    if (USBD_CDC_ReceivePacket(&hUsbDeviceFS) != USBD_OK)
+    /* This library version does not re-arm OUT automatically after DataOut.
+       Pause when less than two packets of room is left: the host gets NAK and
+       the application writing to the COM port is throttled, not overrun. */
+    if ((g_rx_paused == 0U) &&
+        (cdc_rx_free() >= (2U * CDC_RX_PACKET_SIZE)))
     {
-        return (int8_t)USBD_FAIL;
+        if (USBD_CDC_ReceivePacket(&hUsbDeviceFS) != USBD_OK)
+        {
+            return (int8_t)USBD_FAIL;
+        }
+    }
+    else
+    {
+        g_rx_paused = 1U;
     }
 
     return (int8_t)USBD_OK;
@@ -274,6 +308,74 @@ uint16_t CDC_Read(uint8_t *buf, uint16_t len)
 uint16_t CDC_RxAvailable(void)
 {
     return (uint16_t)((g_rx_tail - g_rx_head) & CDC_RX_BUF_MASK);
+}
+
+/*==============================================================================
+ *  Function: uint16_t CDC_TxFree(void)
+ *  brief:    Free slots in the TX ring. Use it to decide how many bytes the
+ *            producer may hand to CDC_Write() without being dropped.
+ *============================================================================*/
+uint16_t CDC_TxFree(void)
+{
+    return (uint16_t)((CDC_TX_BUF_SIZE - 1U)
+                      - ((g_tx_tail - g_tx_head) & CDC_TX_BUF_MASK));
+}
+
+/*==============================================================================
+ *  Function: void CDC_RxResume(void)
+ *  brief:    Re-arm the OUT endpoint after CDC_Receive() paused it. Called
+ *            from the main loop once the RX ring has been drained.
+ *============================================================================*/
+void CDC_RxResume(void)
+{
+    uint32_t primask;
+
+    if ((g_rx_paused == 0U) ||
+        (cdc_rx_free() < (2U * CDC_RX_PACKET_SIZE)))
+    {
+        return;
+    }
+
+    /* The USB ISR may be updating tail while we re-arm; keep it atomic. */
+    primask = __get_PRIMASK();
+    __disable_irq();
+    if ((g_rx_paused != 0U) &&
+        (cdc_rx_free() >= (2U * CDC_RX_PACKET_SIZE)))
+    {
+        g_rx_paused = 0U;
+        (void)USBD_CDC_ReceivePacket(&hUsbDeviceFS);
+    }
+    __set_PRIMASK(primask);
+}
+
+/*==============================================================================
+ *  Function: uint8_t CDC_TakeLineCodingChange(USBD_CDC_LineCodingTypeDef *out)
+ *  brief:    Copy out a line coding that the host changed and clear the flag.
+ *            The USB ISR writes g_line_coding; disable interrupts around the
+ *            copy so it cannot change halfway through.
+ *  Return:   1 = *out was filled, 0 = no pending change.
+ *============================================================================*/
+uint8_t CDC_TakeLineCodingChange(USBD_CDC_LineCodingTypeDef *out)
+{
+    uint32_t primask;
+    uint8_t changed = 0U;
+
+    if (out == NULL)
+    {
+        return 0U;
+    }
+
+    primask = __get_PRIMASK();
+    __disable_irq();
+    if (g_line_coding_changed != 0U)
+    {
+        *out = g_line_coding;
+        g_line_coding_changed = 0U;
+        changed = 1U;
+    }
+    __set_PRIMASK(primask);
+
+    return changed;
 }
 
 /*==============================================================================

@@ -9,36 +9,19 @@
 #include "main.h"
 #include <stdio.h>
 
-#include "usbd_core.h"
-#include "usbd_desc.h"
+#include "bsp_usb.h"
 #if USB_USE_CDC
-#include "usbd_cdc.h"
-#include "usbd_cdc_if.h"
+#include "app_usbtouart.h"
 #elif USB_USE_HID
 #include "usbd_hid.h"
 #endif
 
-/* USB device handle -- used by the CDC interface layer and the main loop. */
-USBD_HandleTypeDef hUsbDeviceFS;
-
+#if USB_USE_HID
 /*==============================================================================
- *  Function: static void usb_soft_disconnect(void)
- *  brief:    Pull USB D+ low briefly so the host re-enumerates after reset.
+ *  Function: static void hid_queue_click(uint8_t id)
+ *  brief:    Remember a button click; hid_button_task() turns it into an HID
+ *            report when the IN endpoint is idle.
  *============================================================================*/
-static void usb_soft_disconnect(void);
-
-#if USB_USE_CDC
-/*==============================================================================
- *  Function: static void usb_cdc_init(void)
- *  brief:    Bring up the USB FS device as a CDC virtual COM port.
- *============================================================================*/
-static void usb_cdc_init(void);
-#elif USB_USE_HID
-/*==============================================================================
- *  Function: static void usb_hid_init(void)
- *  brief:    Bring up the USB FS device as an HID mouse.
- *============================================================================*/
-static void usb_hid_init(void);
 static void hid_queue_click(uint8_t id);
 static void hid_button_task(void);
 
@@ -68,41 +51,32 @@ int main(void)
   bsp_sysclock_init();
   bsp_gpio_init();
   bsp_uart_init();
+  bsp_usb_init();                        /* CDC or HID, selected by macros */
 #if USB_USE_CDC
-  usb_cdc_init();                        /* enumerates as a virtual COM port */
-#elif USB_USE_HID
-  usb_hid_init();                        /* enumerates as an HID mouse */
+  app_usbtouart_init();
 #endif
   app_button_init();
 
-  /* Sine demo: TIM4 produces a 1ms tick, one JustFloat frame per tick.
-     app_sin_init() first, then register the callback -- bsp_timer4_init()
-     clears the callback slot, so registering before it would be lost. */
+  /* Sine demo disabled while the USB-UART bridge is being tested. Re-enable
+     these three lines (and remove app_bridge_task() from the loop) to get the
+     VOFA JustFloat stream back on USART1. */
+#if 0
   app_sin_init();
-  bsp_timer4_init();                     /* 1ms timebase, starts running after init */
-  bsp_timer4_reg_cb(app_sin_tick_1ms);   /* WARNING: register after init, or init clears it */
+  bsp_timer4_init();
+  bsp_timer4_reg_cb(app_sin_tick_1ms);
+#endif
 
   /* Main loop: every task is time-sliced by bsp_get_tick(). Keep it
      non-blocking, or the UART TX queue and the button scan will starve. */
   while (1)
   {
       uint8_t id, evt;
-#if USB_USE_CDC
-      uint16_t cdc_len;
-      static uint8_t cdc_buf[64];
-#endif
       static uint32_t button_tick_count;
       static uint32_t led_toggle_tick_count;
 
 #if USB_USE_CDC
-      /* USB CDC echo: drain the RX ring, queue the bytes back, then let the
-         USB core send at most one packet. All three calls are non-blocking. */
-      cdc_len = CDC_Read(cdc_buf, (uint16_t)sizeof(cdc_buf));
-      if (cdc_len > 0U)
-      {
-          (void)CDC_Write(cdc_buf, cdc_len);
-      }
-      CDC_Flush();
+      /* USB CDC <-> USART1 transparent bridge. Never blocks. */
+      app_usbtouart_task();
 #elif USB_USE_HID
       /* Turn a queued button click into a mouse report. */
       hid_button_task();
@@ -143,78 +117,7 @@ int main(void)
   }
 }
 
-/*==============================================================================
- *  Function: static void usb_soft_disconnect(void)
- *  brief:    The board's D+ 1.5k pull-up is hard-wired, so an MCU reset
- *            alone does not make the host see a disconnect. Pull D+ low for
- *            50ms to force one, then release it; HAL_PCD_MspInit puts PA12
- *            back into USB AF mode and the pull-up creates a fresh connect.
- *============================================================================*/
-static void usb_soft_disconnect(void)
-{
-  GPIO_InitTypeDef gpio = {0};
-
-  __HAL_RCC_GPIOA_CLK_ENABLE();
-  gpio.Pin = GPIO_PIN_12;
-  gpio.Mode = GPIO_MODE_OUTPUT_PP;
-  gpio.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(GPIOA, &gpio);
-  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_12, GPIO_PIN_RESET);
-  HAL_Delay(50);
-  HAL_GPIO_DeInit(GPIOA, GPIO_PIN_12);
-}
-
-#if USB_USE_CDC
-/*==============================================================================
- *  Function: static void usb_cdc_init(void)
- *  brief:    Initialize the device, attach the CDC class and start the core.
- *            The device becomes visible to the host only after USBD_Start().
- *============================================================================*/
-static void usb_cdc_init(void)
-{
-  usb_soft_disconnect();
-
-  if (USBD_Init(&hUsbDeviceFS, &USBD_Desc, 0U) != USBD_OK)
-  {
-      Error_Handler();
-  }
-  if (USBD_RegisterClass(&hUsbDeviceFS, &USBD_CDC) != USBD_OK)
-  {
-      Error_Handler();
-  }
-  if (USBD_CDC_RegisterInterface(&hUsbDeviceFS, &USBD_CDC_fops) != USBD_OK)
-  {
-      Error_Handler();
-  }
-  if (USBD_Start(&hUsbDeviceFS) != USBD_OK)
-  {
-      Error_Handler();
-  }
-}
-#elif USB_USE_HID
-/*==============================================================================
- *  Function: static void usb_hid_init(void)
- *  brief:    Initialize the device, attach the HID class and start the core.
- *            The device becomes visible to the host only after USBD_Start().
- *============================================================================*/
-static void usb_hid_init(void)
-{
-  usb_soft_disconnect();
-
-  if (USBD_Init(&hUsbDeviceFS, &USBD_Desc, 0U) != USBD_OK)
-  {
-      Error_Handler();
-  }
-  if (USBD_RegisterClass(&hUsbDeviceFS, USBD_HID_CLASS) != USBD_OK)
-  {
-      Error_Handler();
-  }
-  if (USBD_Start(&hUsbDeviceFS) != USBD_OK)
-  {
-      Error_Handler();
-  }
-}
-
+#if USB_USE_HID
 /*==============================================================================
  *  Function: static void hid_queue_click(uint8_t id)
  *  brief:    Remember a button click. hid_button_task() turns it into a HID

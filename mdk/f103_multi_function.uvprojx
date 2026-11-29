@@ -514,6 +514,11 @@
               <FileType>1</FileType>
               <FilePath>..\app\app_sin.c</FilePath>
             </File>
+            <File>
+              <FileName>app_usbtouart.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\app\app_usbtouart.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -549,16 +554,16 @@
               <FileType>1</FileType>
               <FilePath>..\bsp\bsp_timer.c</FilePath>
             </File>
+            <File>
+              <FileName>bsp_usb.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\bsp\bsp_usb.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
           <GroupName>usb_core</GroupName>
           <Files>
-            <File>
-              <FileName>usbd_conf.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\usb\Core\Src\usbd_conf.c</FilePath>
-            </File>
             <File>
               <FileName>usbd_core.c</FileName>
               <FileType>1</FileType>

@@ -27,6 +27,7 @@
  ******************************************************************************
  */
 #include "bsp_uart.h"
+#include "stm32f1xx_ll_usart.h"
 #include <stdio.h>
 #include "stdint.h"
 
@@ -60,6 +61,14 @@ static volatile uint8_t  g_tx_busy;          /* 1 = a byte is currently being se
 static uint8_t           g_tx_byte;          /* byte in flight, HAL reads from here */
 
 static bsp_uart_cb_t     g_rx_cb;
+
+/* Line settings currently programmed into USART1. Windows sends
+   SET_LINE_CODING on every port open, often with the same values; comparing
+   against these avoids a needless UART re-init (and its transition glitch). */
+static uint32_t          g_line_baud = BSP_UART_BAUD;
+static uint8_t           g_line_format;
+static uint8_t           g_line_parity;
+static uint8_t           g_line_datatype = 8U;
 
 /*==============================================================================
  *  Function: static uint8_t rx_push(uint8_t b)      -- interrupt context
@@ -131,6 +140,157 @@ void bsp_uart_init(void)
     HAL_NVIC_EnableIRQ(USART1_IRQn);
 
     /* Arm continuous single-byte reception, one RxCplt callback per received byte */
+    (void)HAL_UART_Receive_IT(&huart1, &g_rx_byte, 1U);
+}
+
+/*==============================================================================
+ *  Function: void bsp_uart_set_line_coding(uint32_t baud, uint8_t format,
+ *                                          uint8_t parity, uint8_t datatype)
+ *  brief:    Apply CDC ACM line coding to USART1. Called from the main loop.
+ *
+ *            Changing the line settings is inherently disruptive. Bytes
+ *            already queued are given up to 50 ms to finish at the old
+ *            settings; the remainder is discarded and the last character in
+ *            the shift register is allowed to complete. Change the settings
+ *            while both ends are idle if every byte must arrive intact.
+ *============================================================================*/
+void bsp_uart_set_line_coding(uint32_t baud, uint8_t format,
+                              uint8_t parity, uint8_t datatype)
+{
+    uint32_t new_baud;
+    uint8_t  new_format;
+    uint8_t  new_parity;
+    uint8_t  new_datatype;
+    uint32_t primask;
+    uint32_t start;
+
+    new_baud = (baud < 1200U) ? 1200U
+              : ((baud > 4000000U) ? 4000000U : baud);
+    new_datatype = (datatype == 9U) ? 9U : 8U;
+    new_parity = (parity == 1U) ? 1U : ((parity == 2U) ? 2U : 0U);
+    new_format = (format == 2U) ? 2U : 0U;
+
+    if ((new_baud == g_line_baud) && (new_format == g_line_format) &&
+        (new_parity == g_line_parity) && (new_datatype == g_line_datatype)) {
+        return;                       /* same settings: no re-init needed */
+    }
+
+    /* Fast path: only the baud rate changes. BRR can be written while the
+       USART stays enabled, so the TX line never leaves its idle-high state
+       and the peer does not see a spurious start bit. */
+    if ((new_format == g_line_format) && (new_parity == g_line_parity) &&
+        (new_datatype == g_line_datatype)) {
+        /* Let bytes already queued finish at the old baud rate. */
+        start = HAL_GetTick();
+        while (((g_tx_busy != 0U) || (g_tx_head != g_tx_tail)) &&
+               ((HAL_GetTick() - start) < 50U)) {
+        }
+
+        HAL_NVIC_DisableIRQ(USART1_IRQn);
+
+        /* Do not change the divider in the middle of a character. */
+        start = HAL_GetTick();
+        while (((USART1->SR & USART_SR_TC) == 0U) &&
+               ((HAL_GetTick() - start) < 20U)) {
+        }
+
+        /* Old-baud bytes still in the rings belong to the old settings. */
+        primask = __get_PRIMASK();
+        __disable_irq();
+        g_rx_head = 0U;  g_rx_tail = 0U;
+        g_tx_head = 0U;  g_tx_tail = 0U;
+        g_tx_busy = 0U;
+        __set_PRIMASK(primask);
+
+        LL_USART_SetBaudRate(USART1, HAL_RCC_GetPCLK2Freq(), new_baud);
+        huart1.Init.BaudRate = new_baud;
+        g_line_baud = new_baud;
+
+        HAL_NVIC_ClearPendingIRQ(USART1_IRQn);
+        HAL_NVIC_EnableIRQ(USART1_IRQn);
+        return;
+    }
+
+    /* Slow path: word length, parity or stop bits change. The USART must be
+       re-initialized, so hold TX high through the pin/clock gap. */
+
+    /* Let bytes already queued finish at the old settings. The timeout keeps
+       a slow baud from stalling the main loop; anything left is flushed. */
+    start = HAL_GetTick();
+    while (((g_tx_busy != 0U) || (g_tx_head != g_tx_tail)) &&
+           ((HAL_GetTick() - start) < 50U)) {
+    }
+
+    /* Keep the UART interrupt out of the reconfiguration window. */
+    HAL_NVIC_DisableIRQ(USART1_IRQn);
+
+    /* Let the character currently in the shift register finish. Disabling the
+       UART mid-character would put a truncated frame on the wire. */
+    start = HAL_GetTick();
+    while (((USART1->SR & USART_SR_TC) == 0U) &&
+           ((HAL_GetTick() - start) < 20U)) {
+    }
+
+    /* Drop anything queued at the old line settings. */
+    primask = __get_PRIMASK();
+    __disable_irq();
+    g_rx_head = 0U;  g_rx_tail = 0U;
+    g_tx_head = 0U;  g_tx_tail = 0U;
+    g_tx_busy = 0U;
+    __set_PRIMASK(primask);
+
+    (void)HAL_UART_DeInit(&huart1);
+
+    /* HAL_UART_DeInit leaves PA9 floating. Drive it high during the gap so
+       the peer does not see a false start bit; HAL_UART_Init below puts it
+       back into alternate-function mode. */
+    {
+        GPIO_InitTypeDef gpio = {0};
+        gpio.Pin   = GPIO_PIN_9;
+        gpio.Mode  = GPIO_MODE_OUTPUT_PP;
+        gpio.Speed = GPIO_SPEED_FREQ_HIGH;
+        HAL_GPIO_Init(GPIOA, &gpio);
+        HAL_GPIO_WritePin(GPIOA, GPIO_PIN_9, GPIO_PIN_SET);
+    }
+
+    huart1.Init.BaudRate = new_baud;
+    huart1.Init.WordLength = (new_datatype == 9U) ? UART_WORDLENGTH_9B
+                                                  : UART_WORDLENGTH_8B;
+    huart1.Init.StopBits = (new_format == 2U) ? UART_STOPBITS_2
+                                              : UART_STOPBITS_1;
+    if (new_parity == 1U) {
+        huart1.Init.Parity = UART_PARITY_ODD;
+    } else if (new_parity == 2U) {
+        huart1.Init.Parity = UART_PARITY_EVEN;
+    } else {
+        huart1.Init.Parity = UART_PARITY_NONE;
+    }
+    huart1.Init.Mode         = UART_MODE_TX_RX;
+    huart1.Init.HwFlowCtl    = UART_HWCONTROL_NONE;
+    huart1.Init.OverSampling = UART_OVERSAMPLING_16;
+
+    if (HAL_UART_Init(&huart1) != HAL_OK) {
+        /* Unsupported combination: fall back to the default 115200 8N1. */
+        (void)HAL_UART_DeInit(&huart1);
+        huart1.Init.BaudRate   = BSP_UART_BAUD;
+        huart1.Init.WordLength = UART_WORDLENGTH_8B;
+        huart1.Init.StopBits   = UART_STOPBITS_1;
+        huart1.Init.Parity     = UART_PARITY_NONE;
+        (void)HAL_UART_Init(&huart1);
+        g_line_baud     = BSP_UART_BAUD;
+        g_line_format   = 0U;
+        g_line_parity   = 0U;
+        g_line_datatype = 8U;
+    } else {
+        g_line_baud     = new_baud;
+        g_line_format   = new_format;
+        g_line_parity   = new_parity;
+        g_line_datatype = new_datatype;
+    }
+
+    HAL_NVIC_SetPriority(USART1_IRQn, 15, 0);
+    HAL_NVIC_ClearPendingIRQ(USART1_IRQn);
+    HAL_NVIC_EnableIRQ(USART1_IRQn);
     (void)HAL_UART_Receive_IT(&huart1, &g_rx_byte, 1U);
 }
 

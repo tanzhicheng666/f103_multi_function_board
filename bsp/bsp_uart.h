@@ -22,8 +22,8 @@
 #include "stm32f1xx_hal.h"
 
 /* ---- Buffer sizes, must be powers of 2 (a mask replaces modulo internally) ---- */
-#define BSP_UART_RX_SIZE   128U
-#define BSP_UART_TX_SIZE   256U
+#define BSP_UART_RX_SIZE   512U
+#define BSP_UART_TX_SIZE   512U
 
 /* ---- Default baud rate ---- */
 #define BSP_UART_BAUD      115200U
@@ -51,6 +51,13 @@ uint8_t  bsp_uart_read(void);          /* returns 0 when the buffer is empty */
 
 /* ---- Callback once per received byte (optional) ---- */
 void     bsp_uart_reg_rx_cb(bsp_uart_cb_t cb);
+
+/* ---- Apply CDC ACM line coding to USART1. Call from the main loop, never
+        from an ISR. format/parity/datatype use the CDC encoding:
+        format 0 = 1 stop, 2 = 2 stop; parity 0 = none, 1 = odd, 2 = even;
+        datatype 8 or 9 data bits. In-flight bytes are discarded. ---- */
+void     bsp_uart_set_line_coding(uint32_t baud, uint8_t format,
+                                  uint8_t parity, uint8_t datatype);
 
 /* ---- Handle: used by USART1_IRQHandler in stm32f1xx_it.c ---- */
 extern UART_HandleTypeDef huart1;

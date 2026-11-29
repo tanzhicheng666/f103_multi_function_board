@@ -1,11 +1,13 @@
 /**
   ******************************************************************************
-  * @file    usbd_conf.c
+  * @file    bsp_usb.c
   * @author  MCD Application Team
-  * @brief   USB device low level interface for the STM32F103 USB FS core.
+  * @brief   USB device board support for the STM32F103 USB FS core.
   *
-  *          Maps the USBD_LL_* API onto the HAL PCD driver and forwards the
-  *          HAL PCD callbacks into the USB Device Library.
+  *          - Board init: soft disconnect, USBD init, class registration and
+  *            USBD_Start (CDC or HID selected by USB_USE_* macros).
+  *          - Low-level port: maps USBD_LL_* onto HAL PCD, configures PMA,
+  *            and forwards the HAL PCD callbacks into the USB Device Library.
   ******************************************************************************
   * @attention
   *
@@ -21,8 +23,20 @@
   */
 
 /* Includes ------------------------------------------------------------------*/
+#include "bsp_usb.h"
 #include "usbd_core.h"
 #include "usbd_conf.h"
+#include "usbd_desc.h"
+
+#if USB_USE_CDC
+#include "usbd_cdc.h"
+#include "usbd_cdc_if.h"
+#elif USB_USE_HID
+#include "usbd_hid.h"
+#endif
+
+/* Error_Handler lives in main.c; this layer only calls it on a fatal error. */
+extern void Error_Handler(void);
 
 /* Private defines -----------------------------------------------------------*/
 /* PMA (packet memory) layout, byte offsets inside the 512-byte PMA.
@@ -40,6 +54,65 @@
 
 /* Private variables ---------------------------------------------------------*/
 PCD_HandleTypeDef hpcd_USB_FS;
+USBD_HandleTypeDef hUsbDeviceFS;
+
+/*==============================================================================
+ *  Function: static void usb_soft_disconnect(void)
+ *  brief:    The board's D+ 1.5k pull-up is hard-wired, so an MCU reset
+ *            alone does not make the host see a disconnect. Pull D+ low for
+ *            50ms to force one, then release it; HAL_PCD_MspInit puts PA12
+ *            back into USB AF mode and the pull-up creates a fresh connect.
+ *============================================================================*/
+static void usb_soft_disconnect(void)
+{
+    GPIO_InitTypeDef gpio = {0};
+
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    gpio.Pin = GPIO_PIN_12;
+    gpio.Mode = GPIO_MODE_OUTPUT_PP;
+    gpio.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(GPIOA, &gpio);
+    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_12, GPIO_PIN_RESET);
+    HAL_Delay(50);
+    HAL_GPIO_DeInit(GPIOA, GPIO_PIN_12);
+}
+
+/*==============================================================================
+ *  Function: void bsp_usb_init(void)
+ *  brief:    Bring up the USB device with the class selected in usbd_conf.h.
+ *            The device becomes visible to the host only after USBD_Start().
+ *============================================================================*/
+void bsp_usb_init(void)
+{
+    usb_soft_disconnect();
+
+    if (USBD_Init(&hUsbDeviceFS, &USBD_Desc, 0U) != USBD_OK)
+    {
+        Error_Handler();
+    }
+
+#if USB_USE_CDC
+    if (USBD_RegisterClass(&hUsbDeviceFS, &USBD_CDC) != USBD_OK)
+    {
+        Error_Handler();
+    }
+    if (USBD_CDC_RegisterInterface(&hUsbDeviceFS, &USBD_CDC_fops)
+        != USBD_OK)
+    {
+        Error_Handler();
+    }
+#elif USB_USE_HID
+    if (USBD_RegisterClass(&hUsbDeviceFS, USBD_HID_CLASS) != USBD_OK)
+    {
+        Error_Handler();
+    }
+#endif
+
+    if (USBD_Start(&hUsbDeviceFS) != USBD_OK)
+    {
+        Error_Handler();
+    }
+}
 
 /*==============================================================================
  *  Function: static USBD_StatusTypeDef usbd_ll_status(HAL_StatusTypeDef)
@@ -317,6 +390,37 @@ void HAL_PCD_ConnectCallback(PCD_HandleTypeDef *hpcd)
 void HAL_PCD_DisconnectCallback(PCD_HandleTypeDef *hpcd)
 {
     USBD_LL_DevDisconnected((USBD_HandleTypeDef *)hpcd->pData);
+}
+
+/*==============================================================================
+ *  HAL PCD MSP: USB pins, clock and interrupt. Called from HAL_PCD_Init().
+ *  PA11 = USB_DM, PA12 = USB_DP; USB and CAN1 RX0 share the interrupt vector.
+ *============================================================================*/
+void HAL_PCD_MspInit(PCD_HandleTypeDef *hpcd)
+{
+    GPIO_InitTypeDef gpio = {0};
+    (void)hpcd;
+
+    __HAL_RCC_USB_CLK_ENABLE();
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+
+    gpio.Pin = GPIO_PIN_11 | GPIO_PIN_12;
+    gpio.Mode = GPIO_MODE_AF_INPUT;
+    gpio.Pull = GPIO_PULLUP;
+    gpio.Speed = GPIO_SPEED_FREQ_HIGH;
+    HAL_GPIO_Init(GPIOA, &gpio);
+
+    HAL_NVIC_SetPriority(USB_LP_CAN1_RX0_IRQn, 7, 0);
+    HAL_NVIC_EnableIRQ(USB_LP_CAN1_RX0_IRQn);
+}
+
+void HAL_PCD_MspDeInit(PCD_HandleTypeDef *hpcd)
+{
+    (void)hpcd;
+
+    __HAL_RCC_USB_CLK_DISABLE();
+    HAL_GPIO_DeInit(GPIOA, GPIO_PIN_11 | GPIO_PIN_12);
+    HAL_NVIC_DisableIRQ(USB_LP_CAN1_RX0_IRQn);
 }
 
 /* end of file */

@@ -42,7 +42,17 @@ extern USBD_CDC_ItfTypeDef USBD_CDC_fops;
 uint16_t CDC_Write(const uint8_t *buf, uint16_t len);
 uint16_t CDC_Read(uint8_t *buf, uint16_t len);
 uint16_t CDC_RxAvailable(void);
+uint16_t CDC_TxFree(void);
 void     CDC_Flush(void);
+
+/* Re-arm the OUT endpoint after CDC_Receive() paused it because the RX ring
+   was nearly full. Call it from the main loop after draining the ring. */
+void     CDC_RxResume(void);
+
+/* Take a pending SET_LINE_CODING. Returns 1 and fills *out when the host has
+   changed the line coding since the last call. Call from the main loop; the
+   USB ISR only stores the request and sets the flag. */
+uint8_t  CDC_TakeLineCodingChange(USBD_CDC_LineCodingTypeDef *out);
 
 #ifdef __cplusplus
 }
