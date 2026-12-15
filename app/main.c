@@ -11,7 +11,15 @@
 
 #include "bsp_usb.h"
 #if USB_USE_CDC
+#if USB_APP_MODE == USB_APP_MODE_SPI
+#include "bsp_spi.h"
+#include "app_usbtospi.h"
+#elif USB_APP_MODE == USB_APP_MODE_I2C
+#include "bsp_i2c.h"
+#include "app_usbtoi2c.h"
+#else
 #include "app_usbtouart.h"
+#endif
 #elif USB_USE_HID
 #include "usbd_hid.h"
 #endif
@@ -53,7 +61,15 @@ int main(void)
   bsp_uart_init();
   bsp_usb_init();                        /* CDC or HID, selected by macros */
 #if USB_USE_CDC
+#if USB_APP_MODE == USB_APP_MODE_SPI
+  bsp_spi_init();
+  app_usbtospi_init();
+#elif USB_APP_MODE == USB_APP_MODE_I2C
+  bsp_i2c_init();
+  app_usbtoi2c_init();
+#else
   app_usbtouart_init();
+#endif
 #endif
   app_button_init();
 
@@ -75,8 +91,16 @@ int main(void)
       static uint32_t led_toggle_tick_count;
 
 #if USB_USE_CDC
+#if USB_APP_MODE == USB_APP_MODE_SPI
+      /* USB CDC <-> SPI2 bridge between two boards. */
+      app_usbtospi_task();
+#elif USB_APP_MODE == USB_APP_MODE_I2C
+      /* USB CDC <-> I2C1 bridge between two boards. */
+      app_usbtoi2c_task();
+#else
       /* USB CDC <-> USART1 transparent bridge. Never blocks. */
       app_usbtouart_task();
+#endif
 #elif USB_USE_HID
       /* Turn a queued button click into a mouse report. */
       hid_button_task();

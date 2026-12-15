@@ -24,6 +24,10 @@
 #include "usbd_desc.h"
 #include "usbd_conf.h"
 
+#if USB_USE_CDC && (USB_APP_MODE == USB_APP_MODE_I2C)
+#include "bsp_i2c.h"   /* BSP_I2C_ROLE selects master/slave USB identity */
+#endif
+
 /* Private typedef -----------------------------------------------------------*/
 /* Private define ------------------------------------------------------------*/
 #define USBD_VID                      0x0483  /* STMicroelectronics */
@@ -31,6 +35,29 @@
 #define USBD_MANUFACTURER_STRING      "Tim"
 
 #if USB_USE_CDC
+#if USB_APP_MODE == USB_APP_MODE_SPI
+#define USBD_PID                      0x5743  /* USB to SPI bridge */
+#define USBD_PRODUCT_HS_STRING        "F103 USB-SPI"
+#define USBD_PRODUCT_FS_STRING        "F103 USB-SPI"
+#define USBD_CONFIGURATION_HS_STRING  "SPI Config"
+#define USBD_INTERFACE_HS_STRING      "SPI Interface"
+#define USBD_CONFIGURATION_FS_STRING  "SPI Config"
+#define USBD_INTERFACE_FS_STRING      "SPI Interface"
+#elif USB_APP_MODE == USB_APP_MODE_I2C
+#if BSP_I2C_ROLE == BSP_I2C_ROLE_SLAVE
+#define USBD_PID                      0x5745  /* USB to I2C bridge (slave) */
+#define USBD_PRODUCT_HS_STRING        "F103 USB-I2C S"
+#define USBD_PRODUCT_FS_STRING        "F103 USB-I2C S"
+#else
+#define USBD_PID                      0x5746  /* USB to I2C bridge (master) */
+#define USBD_PRODUCT_HS_STRING        "F103 USB-I2C M"
+#define USBD_PRODUCT_FS_STRING        "F103 USB-I2C M"
+#endif
+#define USBD_CONFIGURATION_HS_STRING  "I2C Config"
+#define USBD_INTERFACE_HS_STRING      "I2C Interface"
+#define USBD_CONFIGURATION_FS_STRING  "I2C Config"
+#define USBD_INTERFACE_FS_STRING      "I2C Interface"
+#else
 #define USBD_PID                      0x5740  /* Virtual COM Port */
 #define USBD_PRODUCT_HS_STRING        "F103 Multi Function Board"
 #define USBD_PRODUCT_FS_STRING        "F103 Multi Function Board"
@@ -38,6 +65,7 @@
 #define USBD_INTERFACE_HS_STRING      "CDC Interface"
 #define USBD_CONFIGURATION_FS_STRING  "CDC Config"
 #define USBD_INTERFACE_FS_STRING      "CDC Interface"
+#endif
 #elif USB_USE_HID
 #define USBD_PID                      0x5741  /* HID mouse */
 #define USBD_PRODUCT_HS_STRING        "F103 HID Mouse"

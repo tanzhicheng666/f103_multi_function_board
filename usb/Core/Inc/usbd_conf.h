@@ -55,6 +55,12 @@ extern "C" {
 #error "Enable exactly one USB class: USB_USE_CDC or USB_USE_HID"
 #endif
 
+/* USB application mode (CDC only): what the CDC stream is used for. */
+#define USB_APP_MODE_UART                     0
+#define USB_APP_MODE_I2C                      1
+#define USB_APP_MODE_SPI                      2
+#define USB_APP_MODE                          USB_APP_MODE_I2C
+
 #if USB_USE_CDC
 #define USBD_MAX_NUM_INTERFACES               2U   /* communication + data */
 #else

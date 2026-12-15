@@ -494,6 +494,16 @@
               <FileType>1</FileType>
               <FilePath>..\sdk\Src\stm32f1xx_ll_usb.c</FilePath>
             </File>
+            <File>
+              <FileName>stm32f1xx_hal_spi.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\sdk\Src\stm32f1xx_hal_spi.c</FilePath>
+            </File>
+            <File>
+              <FileName>stm32f1xx_hal_i2c.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\sdk\Src\stm32f1xx_hal_i2c.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -518,6 +528,16 @@
               <FileName>app_usbtouart.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\app\app_usbtouart.c</FilePath>
+            </File>
+            <File>
+              <FileName>app_usbtospi.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\app\app_usbtospi.c</FilePath>
+            </File>
+            <File>
+              <FileName>app_usbtoi2c.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\app\app_usbtoi2c.c</FilePath>
             </File>
           </Files>
         </Group>
@@ -558,6 +578,16 @@
               <FileName>bsp_usb.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\bsp\bsp_usb.c</FilePath>
+            </File>
+            <File>
+              <FileName>bsp_spi.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\bsp\bsp_spi.c</FilePath>
+            </File>
+            <File>
+              <FileName>bsp_i2c.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\bsp\bsp_i2c.c</FilePath>
             </File>
           </Files>
         </Group>

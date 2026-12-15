@@ -24,6 +24,8 @@
 /* USER CODE BEGIN Includes */
 #include "bsp_uart.h"
 #include "bsp_timer.h"
+#include "bsp_spi.h"
+#include "bsp_i2c.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -227,6 +229,30 @@ void TIM4_IRQHandler(void)
 void USB_LP_CAN1_RX0_IRQHandler(void)
 {
   HAL_PCD_IRQHandler(&hpcd_USB_FS);
+}
+
+/**
+  * @brief SPI2 interrupt entry (used by the slave bridge).
+  */
+void SPI2_IRQHandler(void)
+{
+  HAL_SPI_IRQHandler(&hspi2);
+}
+
+/**
+  * @brief I2C1 event interrupt entry (used by the slave bridge).
+  */
+void I2C1_EV_IRQHandler(void)
+{
+  HAL_I2C_EV_IRQHandler(&hi2c1);
+}
+
+/**
+  * @brief I2C1 error interrupt entry.
+  */
+void I2C1_ER_IRQHandler(void)
+{
+  HAL_I2C_ER_IRQHandler(&hi2c1);
 }
 
 /* USER CODE END 1 */
