@@ -1,19 +1,23 @@
 /**
  ******************************************************************************
  * @file    bsp_spi.h
- * @brief   SPI2 driver, selectable as master or slave at compile time.
+ * @brief   SPI2 driver with runtime master / slave role and format selection.
  *
  *          Pins: PB13=SCK, PB14=MISO, PB15=MOSI, PB12=NSS/CS.
- *          Mode 0, MSB first, 8-bit.
+ *          8-bit data, mode 0..3 (CPOL/CPHA), MSB or LSB first.
  *
  *          Master: PB12 is a software chip select (GPIO output, idle high).
- *          Slave : PB12 is hardware NSS input; the master drives it low.
+ *          Slave : PB12 is hardware NSS input and also an EXTI source; a
+ *                  frame is delimited by CS low -> high, like a real SPI
+ *                  slave device. Bytes are received / sent one at a time in
+ *                  the SPI2 interrupt, so the master may clock any length
+ *                  from 1 to 64 bytes per frame.
  *
- *          Build one board as master and the other as slave by changing
- *          BSP_SPI_ROLE on one of them.
+ *          The role is selected at runtime by bsp_spi_configure(); both
+ *          master and slave code paths are always compiled.
  *
  * @author  Tim
- * @date    2026-12-15
+ * @date    2026-12-19
  ******************************************************************************
  */
 #ifndef __BSP_SPI_H
@@ -21,32 +25,83 @@
 
 #include "stm32f1xx_hal.h"
 
-/* ---- Role selection: build one board master, the other slave ---- */
-#define BSP_SPI_ROLE_MASTER   0U
-#define BSP_SPI_ROLE_SLAVE    1U
-#define BSP_SPI_ROLE          BSP_SPI_ROLE_SLAVE
+/* ---- Runtime role values ---- */
+#define BSP_SPI_ROLE_MASTER     0U
+#define BSP_SPI_ROLE_SLAVE      1U
 
-/* Handle -- exposed for the SPI interrupt handler. */
+/* ---- SPI mode values (CPOL << 1 | CPHA) ---- */
+#define BSP_SPI_MODE_0          0U
+#define BSP_SPI_MODE_3          3U
+
+/* ---- Prescaler codes: 0=/2 .. 7=/256 (APB1 36 MHz) ---- */
+#define BSP_SPI_PRESC_DIV2      0U
+#define BSP_SPI_PRESC_DIV256    7U
+#define BSP_SPI_PRESC_COUNT     8U
+
+/* ---- Bit order values ---- */
+#define BSP_SPI_FIRSTBIT_MSB    0U
+#define BSP_SPI_FIRSTBIT_LSB    1U
+
+/* ---- Data limits ---- */
+#define BSP_SPI_DATA_MAX        64U
+
+/* ---- Error codes (same values as MFB protocol status) ---- */
+#define BSP_SPI_ERR_NONE        0U
+#define BSP_SPI_ERR_TIMEOUT     3U
+#define BSP_SPI_ERR_BUS         4U
+#define BSP_SPI_ERR_PARAM       5U
+#define BSP_SPI_ERR_STATE       6U
+
+/* ---- Slave event flags (returned by bsp_spi_slave_get_event) ---- */
+#define BSP_SPI_EVT_RX_DONE     0x01U
+#define BSP_SPI_EVT_TX_DONE     0x02U
+#define BSP_SPI_EVT_ERROR       0x04U
+
 extern SPI_HandleTypeDef hspi2;
 
-/* ---- Init SPI2 and its GPIO. Role-dependent. ---- */
-void bsp_spi_init(void);
+/* ---- Runtime configuration: de-init, apply role/mode/prescaler/bit order,
+        init. Returns 0 on success, -1 on failure. ---- */
+int      bsp_spi_configure(uint8_t role, uint8_t mode, uint8_t presc_code,
+                           uint8_t firstbit);
 
-/* ---- Master: full-duplex transfer. PB12 CS is low for the whole buffer.
-        Returns 0 on success, -1 otherwise. Blocking. Slave build: -1. ---- */
-int bsp_spi_transfer(const uint8_t *tx, uint8_t *rx, uint16_t len,
-                     uint32_t timeout_ms);
+/* ---- Release SPI2, its GPIO, SPI2 IRQ and EXTI. ---- */
+void     bsp_spi_deinit(void);
 
-/* ---- Master: one-way transmit (MISO ignored). Slave build: -1. ---- */
-int bsp_spi_transmit(const uint8_t *data, uint16_t len, uint32_t timeout_ms);
+/* ---- Runtime state queries ---- */
+uint8_t  bsp_spi_get_role(void);
+uint8_t  bsp_spi_get_mode(void);
+uint8_t  bsp_spi_get_presc(void);
+uint8_t  bsp_spi_get_firstbit(void);
+uint8_t  bsp_spi_get_last_error(void);
+uint8_t  bsp_spi_is_ready(void);
+uint8_t  bsp_spi_slave_is_armed(void);
 
-/* ---- Slave: arm one interrupt-driven full-duplex transfer.
-        tx/rx buffers must stay valid until bsp_spi_slave_done() is 1.
-        Master build: -1. ---- */
-int bsp_spi_slave_arm(const uint8_t *tx, uint8_t *rx, uint16_t len);
+/* ---- Master: full-duplex transfer; PB12 CS is low for the whole buffer.
+        tx/rx must each hold len (1..64) bytes. Blocking with timeout.
+        Returns 0 on success, -1 otherwise (see bsp_spi_get_last_error). ---- */
+int      bsp_spi_master_xfer(const uint8_t *tx, uint8_t *rx, uint16_t len,
+                             uint32_t timeout_ms);
 
-/* ---- Slave: 1 when the armed transfer completed (or errored). ---- */
-uint8_t bsp_spi_slave_done(void);
+/* ---- Slave: copy the reply buffer (1..64 bytes, padded with 0xFF) and
+        start receiving frames. CS rising edge completes one frame. ---- */
+int      bsp_spi_slave_start(const uint8_t *tx, uint16_t tx_len);
+
+/* ---- Slave: replace the reply buffer without disturbing the current
+        frame. len must be 1..64. ---- */
+int      bsp_spi_slave_update_tx(const uint8_t *tx, uint16_t tx_len);
+
+/* ---- Slave: take and clear pending event flags. ---- */
+uint8_t  bsp_spi_slave_get_event(void);
+
+/* ---- Slave: byte count and data of the last completed frame. ---- */
+uint16_t bsp_spi_slave_get_rx_count(void);
+uint16_t bsp_spi_slave_get_tx_count(void);
+const uint8_t *bsp_spi_slave_get_rx_data(void);
+const uint8_t *bsp_spi_slave_get_tx_data(void);
+
+/* ---- Interrupt entry points (called from stm32f1xx_it.c). ---- */
+void     bsp_spi_irq_handler(void);
+void     bsp_spi_exti_handler(void);
 
 #endif /* __BSP_SPI_H */
 

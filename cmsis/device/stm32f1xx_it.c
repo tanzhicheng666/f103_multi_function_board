@@ -236,7 +236,16 @@ void USB_LP_CAN1_RX0_IRQHandler(void)
   */
 void SPI2_IRQHandler(void)
 {
-  HAL_SPI_IRQHandler(&hspi2);
+  /* bsp_spi.c handles the slave byte interrupts directly (runtime role). */
+  bsp_spi_irq_handler();
+}
+
+/**
+  * @brief EXTI line 15..10 interrupt entry (PB12 CS edge for SPI slave).
+  */
+void EXTI15_10_IRQHandler(void)
+{
+  bsp_spi_exti_handler();
 }
 
 /**

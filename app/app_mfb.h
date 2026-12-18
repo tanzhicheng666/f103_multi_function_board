@@ -18,7 +18,7 @@
 /* ---- Protocol info ---- */
 #define MFB_PROTO_VERSION       1U
 #define MFB_FW_VER_MAJOR        0U
-#define MFB_FW_VER_MINOR        5U
+#define MFB_FW_VER_MINOR        6U
 
 /* ---- Command codes ---- */
 #define MFB_CMD_SYS_GET_INFO        0x01U
@@ -36,6 +36,14 @@
 #define MFB_CMD_I2C_GET_RX          0x33U
 #define MFB_CMD_UART_TX             0x40U
 #define MFB_CMD_UART_RX             0x41U
+#define MFB_CMD_SPI_GET_STATE       0x50U
+#define MFB_CMD_SPI_SET_ROLE        0x51U
+#define MFB_CMD_SPI_SET_CONFIG      0x52U
+#define MFB_CMD_SPI_MASTER_XFER     0x60U
+#define MFB_CMD_SPI_SLAVE_SET_TX    0x70U
+#define MFB_CMD_SPI_SLAVE_CLEAR_RX  0x71U
+#define MFB_CMD_SPI_EVENT           0x72U
+#define MFB_CMD_SPI_GET_RX          0x73U
 
 /* ---- Active mode values ---- */
 #define MFB_MODE_UART               0U
@@ -50,6 +58,15 @@
 #define MFB_I2C_SPEED_100K          0U
 #define MFB_I2C_SPEED_400K          1U
 
+/* ---- SPI role values ---- */
+#define MFB_SPI_ROLE_MASTER         0U
+#define MFB_SPI_ROLE_SLAVE          1U
+
+/* ---- SPI event codes (CMD_SPI_EVENT payload[0]) ---- */
+#define MFB_SPI_EVT_RX_DONE         1U
+#define MFB_SPI_EVT_TX_DONE         2U
+#define MFB_SPI_EVT_ERROR           3U
+
 /* ---- I2C event codes (CMD_I2C_EVENT payload[0]) ---- */
 #define MFB_I2C_EVT_RX_DONE         1U
 #define MFB_I2C_EVT_TX_DONE         2U
@@ -63,9 +80,12 @@
 #define MFB_CAP_SPI                 0x04U
 #define MFB_CAP_I2C_MASTER          0x08U
 #define MFB_CAP_I2C_SLAVE           0x10U
+#define MFB_CAP_SPI_MASTER          0x20U
+#define MFB_CAP_SPI_SLAVE           0x40U
 #define MFB_CAPABILITY_MASK         (MFB_CAP_UART | MFB_CAP_I2C | \
                                      MFB_CAP_SPI | MFB_CAP_I2C_MASTER | \
-                                     MFB_CAP_I2C_SLAVE)
+                                     MFB_CAP_I2C_SLAVE | MFB_CAP_SPI_MASTER | \
+                                     MFB_CAP_SPI_SLAVE)
 
 /* ---- Status / error codes (response payload[0]) ---- */
 #define MFB_STATUS_OK               0U
@@ -79,6 +99,7 @@
 /* ---- Max I2C / UART data bytes per frame ---- */
 #define MFB_I2C_DATA_MAX            64U
 #define MFB_UART_DATA_MAX           64U
+#define MFB_SPI_DATA_MAX            64U
 
 /* ---- Application API ---- */
 void    app_mfb_init(void);
