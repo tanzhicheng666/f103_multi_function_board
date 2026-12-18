@@ -76,6 +76,23 @@ static uint32_t i2c_speed_hz_from_code(uint8_t code)
 }
 
 /*==============================================================================
+ *  Function: static void i2c_pad_slave_tx(uint16_t used_len)
+ *  brief:    Fill bytes past the configured reply length with 0xFF so the
+ *            slave always offers the full 64-byte TX buffer. The HAL listen
+ *            driver sends tx_len bytes; if a master reads more than the
+ *            configured reply, padding avoids SCL stretching / bus hang.
+ *============================================================================*/
+static void i2c_pad_slave_tx(uint16_t used_len)
+{
+    uint16_t i;
+
+    for (i = used_len; i < MFB_I2C_DATA_MAX; i++)
+    {
+        g_slave_tx_buf[i] = 0xFFU;
+    }
+}
+
+/*==============================================================================
  *  Function: static uint8_t i2c_ensure_default_tx(void)
  *  brief:    Slave TX buffer must never be empty (HAL needs Size > 0).
  *============================================================================*/
@@ -85,6 +102,7 @@ static void i2c_ensure_default_tx(void)
     {
         g_slave_tx_buf[0] = 0xFFU;
         g_slave_tx_len = 1U;
+        i2c_pad_slave_tx(1U);
     }
 }
 
@@ -96,7 +114,7 @@ static void i2c_arm_slave(void)
 {
     i2c_ensure_default_tx();
     (void)bsp_i2c_slave_start(g_slave_rx_buf, MFB_I2C_DATA_MAX,
-                              g_slave_tx_buf, g_slave_tx_len);
+                              g_slave_tx_buf, MFB_I2C_DATA_MAX);
 }
 
 /*==============================================================================
@@ -112,10 +130,14 @@ static void i2c_send_event(uint8_t event, const uint8_t *data, uint8_t len)
     {
         len = (uint8_t)MFB_I2C_DATA_MAX;
     }
+    if ((len > 0U) && (data == NULL))
+    {
+        len = 0U;
+    }
     payload[0] = event;
     payload[1] = g_i2c_own_addr7;
     payload[2] = len;
-    if ((len > 0U) && (data != NULL))
+    if (len > 0U)
     {
         memcpy(&payload[3], data, len);
     }
@@ -271,7 +293,7 @@ static void handle_i2c_set_role(uint8_t seq, const uint8_t *payload,
     {
         i2c_ensure_default_tx();
         if (bsp_i2c_slave_start(g_slave_rx_buf, MFB_I2C_DATA_MAX,
-                                g_slave_tx_buf, g_slave_tx_len) != 0)
+                                g_slave_tx_buf, MFB_I2C_DATA_MAX) != 0)
         {
             status = MFB_STATUS_BUS_ERROR;
         }
@@ -488,7 +510,9 @@ static void handle_i2c_master_wr_read(uint8_t seq, const uint8_t *payload,
     addr = payload[0];
     write_len = payload[1];
     read_len = payload[2];
-    if ((addr > 0x7FU) || (write_len == 0U) || (write_len > MFB_I2C_DATA_MAX) ||
+    /* Write phase is a 1 or 2 byte register address (16-bit is big-endian)
+       and always uses a repeated start; longer writes are not supported. */
+    if ((addr > 0x7FU) || (write_len == 0U) || (write_len > 2U) ||
         (read_len == 0U) || (read_len > MFB_I2C_DATA_MAX) ||
         (len < (uint8_t)(3U + write_len)))
     {
@@ -531,7 +555,8 @@ static void handle_i2c_slave_set_tx(uint8_t seq, const uint8_t *payload,
 
     memcpy(g_slave_tx_buf, payload, len);
     g_slave_tx_len = len;
-    (void)bsp_i2c_slave_update_tx(g_slave_tx_buf, g_slave_tx_len);
+    i2c_pad_slave_tx(g_slave_tx_len);
+    (void)bsp_i2c_slave_update_tx(g_slave_tx_buf, MFB_I2C_DATA_MAX);
 
     resp[0] = MFB_STATUS_OK;
     resp[1] = len;
@@ -701,6 +726,7 @@ static void i2c_task(void)
 {
     uint8_t  events;
     uint16_t count;
+    const uint8_t *tx_data;
 
     if (g_i2c_role != MFB_I2C_ROLE_SLAVE)
     {
@@ -713,10 +739,6 @@ static void i2c_task(void)
     {
         i2c_send_event(MFB_I2C_EVT_ADDR_WRITE, NULL, 0U);
     }
-    if ((events & BSP_I2C_EVT_ADDR_READ) != 0U)
-    {
-        i2c_send_event(MFB_I2C_EVT_ADDR_READ, NULL, 0U);
-    }
     if ((events & BSP_I2C_EVT_RX_DONE) != 0U)
     {
         count = bsp_i2c_slave_get_rx_count();
@@ -727,9 +749,19 @@ static void i2c_task(void)
         g_slave_rx_len = count;
         i2c_send_event(MFB_I2C_EVT_RX_DONE, g_slave_rx_buf, (uint8_t)count);
     }
+    if ((events & BSP_I2C_EVT_ADDR_READ) != 0U)
+    {
+        i2c_send_event(MFB_I2C_EVT_ADDR_READ, NULL, 0U);
+    }
     if ((events & BSP_I2C_EVT_TX_DONE) != 0U)
     {
-        i2c_send_event(MFB_I2C_EVT_TX_DONE, NULL, 0U);
+        count = bsp_i2c_slave_get_tx_count();
+        if (count > MFB_I2C_DATA_MAX)
+        {
+            count = MFB_I2C_DATA_MAX;
+        }
+        tx_data = bsp_i2c_slave_get_tx_data();
+        i2c_send_event(MFB_I2C_EVT_TX_DONE, tx_data, (uint8_t)count);
     }
     if ((events & BSP_I2C_EVT_ERROR) != 0U)
     {
@@ -784,6 +816,7 @@ void app_mfb_init(void)
     memset(g_slave_tx_buf, 0, sizeof(g_slave_tx_buf));
     g_slave_tx_buf[0] = 0xFFU;
     g_slave_tx_len = 1U;
+    i2c_pad_slave_tx(1U);
 
     g_line_coding.bitrate = 115200U;
     g_line_coding.format = 0U;

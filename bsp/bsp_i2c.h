@@ -73,14 +73,19 @@ int      bsp_i2c_master_write(uint8_t addr7, const uint8_t *data, uint16_t len,
 int      bsp_i2c_master_read(uint8_t addr7, uint8_t *data, uint16_t len,
                              uint32_t timeout_ms);
 
-/* ---- Master: combined write-then-read (repeated start for 1/2 B write). ---- */
+/* ---- Master: combined write-then-read. write_data is a 1 or 2 byte register
+        address (16-bit address is big-endian); sent with a repeated start. ---- */
 int      bsp_i2c_master_write_read(uint8_t addr7,
                                    const uint8_t *write_data,
                                    uint16_t write_len,
                                    uint8_t *read_data, uint16_t read_len,
                                    uint32_t timeout_ms);
 
-/* ---- Slave: register buffers and enter listen mode. ---- */
+/* ---- Slave: register buffers and enter listen mode. tx_buf is copied into
+        an internal padded 128-byte buffer; tx_len must be 1..64. A plain read
+        returns from offset 0; a combined write+read uses the written 1 or 2
+        big-endian bytes as the register offset into the reply buffer. Every
+        read offers a full 64-byte window (out-of-range bytes are 0xFF). ---- */
 int      bsp_i2c_slave_start(uint8_t *rx_buf, uint16_t rx_len,
                              const uint8_t *tx_buf, uint16_t tx_len);
 
@@ -90,9 +95,10 @@ int      bsp_i2c_slave_update_tx(const uint8_t *tx_buf, uint16_t tx_len);
 /* ---- Slave: take and clear pending event flags. ---- */
 uint8_t  bsp_i2c_slave_get_event(void);
 
-/* ---- Slave: byte counts of the last completed RX / TX transfer. ---- */
+/* ---- Slave: byte counts and TX pointer of the last completed RX / TX transfer. ---- */
 uint16_t bsp_i2c_slave_get_rx_count(void);
 uint16_t bsp_i2c_slave_get_tx_count(void);
+const uint8_t *bsp_i2c_slave_get_tx_data(void);
 
 /* ---- Recover from a bus error / stuck SCL by re-initialising I2C1. ---- */
 void     bsp_i2c_recover(void);
