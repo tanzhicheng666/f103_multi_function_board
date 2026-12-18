@@ -59,7 +59,7 @@ extern "C" {
 #define USB_APP_MODE_UART                     0
 #define USB_APP_MODE_I2C                      1
 #define USB_APP_MODE_SPI                      2
-#define USB_APP_MODE                          USB_APP_MODE_I2C
+#define USB_APP_MODE                          USB_APP_MODE_UART
 
 #if USB_USE_CDC
 #define USBD_MAX_NUM_INTERFACES               2U   /* communication + data */

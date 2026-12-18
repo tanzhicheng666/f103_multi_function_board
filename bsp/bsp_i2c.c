@@ -1,52 +1,184 @@
 /**
  ******************************************************************************
  * @file    bsp_i2c.c
- * @brief   I2C1 driver, master or slave selected by BSP_I2C_ROLE.
+ * @brief   I2C1 driver with runtime master / slave role selection.
  *
- *          PB6=SCL, PB7=SDA, AF open-drain. External 4.7k (or 2.2k at 400 kHz)
- *          pull-ups to 3.3V are required.
+ *          PB6=SCL, PB7=SDA, AF open-drain. Board has 4.7k pull-ups to 3.3V.
  *
- *          Master: blocking HAL_I2C_Master_Transmit/Receive.
+ *          Master: blocking HAL_I2C_Master_Transmit/Receive, and a combined
+ *          write-read path (HAL_I2C_Mem_Read for 1/2-byte write data so the
+ *          bus uses a repeated start; longer writes fall back to write+read).
  *          Slave : HAL listen mode. HAL_I2C_AddrCallback chooses RX or TX
- *                  depending on the master's direction; one fixed RX buffer
- *                  and one fixed TX buffer are supplied by the app.
+ *          depending on the master's direction; one fixed RX buffer and one
+ *          fixed TX buffer are supplied by the app.
  *
  * @author  Tim
- * @date    2026-12-15
+ * @date    2026-12-18
  ******************************************************************************
  */
 #include "bsp_i2c.h"
+#include <string.h>
 
 I2C_HandleTypeDef hi2c1;
 
-#if BSP_I2C_ROLE == BSP_I2C_ROLE_SLAVE
+#define BSP_I2C_DUMMY_TX_SIZE  1U
+
+/* ---- Runtime configuration ---- */
+static uint8_t  g_initialized;
+static uint8_t  g_role = BSP_I2C_ROLE_MASTER;
+static uint32_t g_speed_hz = BSP_I2C_SPEED_HZ;
+static uint8_t  g_own_addr7 = BSP_I2C_SLAVE_ADDR7;
+static uint8_t  g_last_error;
+
+/* ---- Slave runtime state ---- */
 static uint8_t        *g_slave_rx;
 static uint16_t        g_slave_rx_len;
+static volatile uint16_t g_slave_rx_count;
 static const uint8_t  *g_slave_tx;
 static uint16_t        g_slave_tx_len;
+static volatile uint16_t g_slave_tx_count;
 static volatile uint8_t g_slave_events;
-#endif
+static volatile uint8_t g_slave_dir;          /* 0 none, 1 rx, 2 tx */
+static uint8_t         g_slave_dummy_tx[BSP_I2C_DUMMY_TX_SIZE] = { 0xFFU };
 
 /*==============================================================================
- *  Function: void bsp_i2c_init(void)
- *  brief:    Configure I2C1 as 400 kHz, 7-bit addressing.
+ *  Function: static uint8_t map_hal_error(HAL_StatusTypeDef status,
+ *                                         uint32_t error_code)
+ *  brief:    Translate HAL status/error flags into a protocol error code.
  *============================================================================*/
-void bsp_i2c_init(void)
+static uint8_t map_hal_error(HAL_StatusTypeDef status, uint32_t error_code)
 {
-    hi2c1.Instance             = I2C1;
-    hi2c1.Init.ClockSpeed      = BSP_I2C_SPEED_HZ;
-    hi2c1.Init.DutyCycle       = I2C_DUTYCYCLE_2;
-    hi2c1.Init.OwnAddress1     = BSP_I2C_SLAVE_ADDR8;
-    hi2c1.Init.AddressingMode  = I2C_ADDRESSINGMODE_7BIT;
+    if (status == HAL_OK)
+    {
+        return BSP_I2C_ERR_NONE;
+    }
+    if ((error_code & HAL_I2C_ERROR_AF) != 0U)
+    {
+        return BSP_I2C_ERR_NACK;
+    }
+    if ((status == HAL_TIMEOUT) || ((error_code & HAL_I2C_ERROR_TIMEOUT) != 0U))
+    {
+        return BSP_I2C_ERR_TIMEOUT;
+    }
+    if ((error_code & (HAL_I2C_ERROR_BERR | HAL_I2C_ERROR_ARLO |
+                       HAL_I2C_ERROR_OVR)) != 0U)
+    {
+        return BSP_I2C_ERR_BUS;
+    }
+    return BSP_I2C_ERR_BUS;
+}
+
+/*==============================================================================
+ *  Function: int bsp_i2c_configure(uint8_t role, uint32_t speed_hz,
+ *                                  uint8_t own_addr7)
+ *  brief:    Runtime role/config switch: DeInit -> Init -> rebuild. Also resets
+ *            slave events/buffers. Returns 0 on success, -1 on failure.
+ *============================================================================*/
+int bsp_i2c_configure(uint8_t role, uint32_t speed_hz, uint8_t own_addr7)
+{
+    if ((role != BSP_I2C_ROLE_MASTER) && (role != BSP_I2C_ROLE_SLAVE))
+    {
+        g_last_error = BSP_I2C_ERR_PARAM;
+        return -1;
+    }
+    if (own_addr7 >= 0x78U)
+    {
+        g_last_error = BSP_I2C_ERR_PARAM;
+        return -1;
+    }
+
+    if (g_initialized != 0U)
+    {
+        (void)HAL_I2C_DeInit(&hi2c1);
+        g_initialized = 0U;
+    }
+
+    g_slave_rx = NULL;
+    g_slave_rx_len = 0U;
+    g_slave_rx_count = 0U;
+    g_slave_tx = NULL;
+    g_slave_tx_len = 0U;
+    g_slave_tx_count = 0U;
+    g_slave_events = 0U;
+    g_slave_dir = 0U;
+
+    hi2c1.Instance = I2C1;
+    hi2c1.Init.ClockSpeed = speed_hz;
+    hi2c1.Init.DutyCycle = I2C_DUTYCYCLE_2;
+    hi2c1.Init.OwnAddress1 = (uint16_t)((uint16_t)own_addr7 << 1);
+    hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
     hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
-    hi2c1.Init.OwnAddress2     = 0U;
+    hi2c1.Init.OwnAddress2 = 0U;
     hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
-    hi2c1.Init.NoStretchMode   = I2C_NOSTRETCH_DISABLE;
+    hi2c1.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
 
     if (HAL_I2C_Init(&hi2c1) != HAL_OK)
     {
-        while (1) { }
+        g_last_error = BSP_I2C_ERR_BUS;
+        return -1;
     }
+
+    g_role = role;
+    g_speed_hz = speed_hz;
+    g_own_addr7 = own_addr7;
+    g_last_error = BSP_I2C_ERR_NONE;
+    g_initialized = 1U;
+    return 0;
+}
+
+/*==============================================================================
+ *  Function: void bsp_i2c_init(void)
+ *  brief:    Legacy init with compile-time defaults.
+ *============================================================================*/
+void bsp_i2c_init(void)
+{
+    (void)bsp_i2c_configure(BSP_I2C_ROLE_MASTER, BSP_I2C_SPEED_HZ,
+                           BSP_I2C_SLAVE_ADDR7);
+}
+
+/*==============================================================================
+ *  Function: void bsp_i2c_deinit(void)
+ *  brief:    Release I2C1 and its GPIO.
+ *============================================================================*/
+void bsp_i2c_deinit(void)
+{
+    if (g_initialized != 0U)
+    {
+        (void)HAL_I2C_DeInit(&hi2c1);
+        g_initialized = 0U;
+    }
+    g_slave_rx = NULL;
+    g_slave_tx = NULL;
+    g_slave_rx_len = 0U;
+    g_slave_tx_len = 0U;
+    g_slave_events = 0U;
+    g_slave_dir = 0U;
+}
+
+uint8_t bsp_i2c_get_role(void)
+{
+    return g_role;
+}
+
+uint32_t bsp_i2c_get_speed(void)
+{
+    return g_speed_hz;
+}
+
+uint8_t bsp_i2c_get_own_addr(void)
+{
+    return g_own_addr7;
+}
+
+uint8_t bsp_i2c_get_last_error(void)
+{
+    return g_last_error;
+}
+
+uint8_t bsp_i2c_is_ready(void)
+{
+    return (g_initialized != 0U &&
+            hi2c1.State == HAL_I2C_STATE_READY) ? 1U : 0U;
 }
 
 /*==============================================================================
@@ -55,41 +187,125 @@ void bsp_i2c_init(void)
 int bsp_i2c_master_write(uint8_t addr7, const uint8_t *data, uint16_t len,
                          uint32_t timeout_ms)
 {
-#if BSP_I2C_ROLE == BSP_I2C_ROLE_MASTER
     HAL_StatusTypeDef status;
+    uint8_t error;
 
-    if ((data == NULL) || (len == 0U))
+    if (g_initialized == 0U || g_role != BSP_I2C_ROLE_MASTER)
     {
+        g_last_error = BSP_I2C_ERR_STATE;
+        return -1;
+    }
+    if ((data == NULL) || (len == 0U) || (addr7 > 0x7FU))
+    {
+        g_last_error = BSP_I2C_ERR_PARAM;
         return -1;
     }
 
-    status = HAL_I2C_Master_Transmit(&hi2c1, (uint16_t)(addr7 << 1),
+    status = HAL_I2C_Master_Transmit(&hi2c1, (uint16_t)((uint16_t)addr7 << 1),
                                      (uint8_t *)data, len, timeout_ms);
-    return (status == HAL_OK) ? 0 : -1;
-#else
-    (void)addr7; (void)data; (void)len; (void)timeout_ms;
-    return -1;
-#endif
+    error = map_hal_error(status, hi2c1.ErrorCode);
+    g_last_error = error;
+    if (error != BSP_I2C_ERR_NONE)
+    {
+        bsp_i2c_recover();
+        return -1;
+    }
+    return 0;
 }
 
 int bsp_i2c_master_read(uint8_t addr7, uint8_t *data, uint16_t len,
                         uint32_t timeout_ms)
 {
-#if BSP_I2C_ROLE == BSP_I2C_ROLE_MASTER
     HAL_StatusTypeDef status;
+    uint8_t error;
 
-    if ((data == NULL) || (len == 0U))
+    if (g_initialized == 0U || g_role != BSP_I2C_ROLE_MASTER)
     {
+        g_last_error = BSP_I2C_ERR_STATE;
+        return -1;
+    }
+    if ((data == NULL) || (len == 0U) || (addr7 > 0x7FU))
+    {
+        g_last_error = BSP_I2C_ERR_PARAM;
         return -1;
     }
 
-    status = HAL_I2C_Master_Receive(&hi2c1, (uint16_t)(addr7 << 1),
+    status = HAL_I2C_Master_Receive(&hi2c1, (uint16_t)((uint16_t)addr7 << 1),
                                     data, len, timeout_ms);
-    return (status == HAL_OK) ? 0 : -1;
-#else
-    (void)addr7; (void)data; (void)len; (void)timeout_ms;
-    return -1;
-#endif
+    error = map_hal_error(status, hi2c1.ErrorCode);
+    g_last_error = error;
+    if (error != BSP_I2C_ERR_NONE)
+    {
+        bsp_i2c_recover();
+        return -1;
+    }
+    return 0;
+}
+
+int bsp_i2c_master_write_read(uint8_t addr7,
+                              const uint8_t *write_data, uint16_t write_len,
+                              uint8_t *read_data, uint16_t read_len,
+                              uint32_t timeout_ms)
+{
+    HAL_StatusTypeDef status;
+    uint8_t error;
+    uint16_t dev_addr;
+
+    if (g_initialized == 0U || g_role != BSP_I2C_ROLE_MASTER)
+    {
+        g_last_error = BSP_I2C_ERR_STATE;
+        return -1;
+    }
+    if ((write_data == NULL) || (write_len == 0U) ||
+        (read_data == NULL) || (read_len == 0U) || (addr7 > 0x7FU))
+    {
+        g_last_error = BSP_I2C_ERR_PARAM;
+        return -1;
+    }
+
+    dev_addr = (uint16_t)((uint16_t)addr7 << 1);
+
+    if (write_len <= 2U)
+    {
+        uint16_t mem_addr;
+        uint16_t mem_size;
+
+        if (write_len == 1U)
+        {
+            mem_addr = write_data[0];
+            mem_size = I2C_MEMADD_SIZE_8BIT;
+        }
+        else
+        {
+            mem_addr = (uint16_t)(((uint16_t)write_data[0] << 8) |
+                                  (uint16_t)write_data[1]);
+            mem_size = I2C_MEMADD_SIZE_16BIT;
+        }
+        status = HAL_I2C_Mem_Read(&hi2c1, dev_addr, mem_addr, mem_size,
+                                  read_data, read_len, timeout_ms);
+    }
+    else
+    {
+        /* Writing more than 2 command bytes: no repeated start available in
+           the blocking HAL API, do write + read. */
+        status = HAL_I2C_Master_Transmit(&hi2c1, dev_addr,
+                                         (uint8_t *)write_data, write_len,
+                                         timeout_ms);
+        if (status == HAL_OK)
+        {
+            status = HAL_I2C_Master_Receive(&hi2c1, dev_addr, read_data,
+                                            read_len, timeout_ms);
+        }
+    }
+
+    error = map_hal_error(status, hi2c1.ErrorCode);
+    g_last_error = error;
+    if (error != BSP_I2C_ERR_NONE)
+    {
+        bsp_i2c_recover();
+        return -1;
+    }
+    return 0;
 }
 
 /*==============================================================================
@@ -98,71 +314,103 @@ int bsp_i2c_master_read(uint8_t addr7, uint8_t *data, uint16_t len,
 int bsp_i2c_slave_start(uint8_t *rx_buf, uint16_t rx_len,
                         const uint8_t *tx_buf, uint16_t tx_len)
 {
-#if BSP_I2C_ROLE == BSP_I2C_ROLE_SLAVE
-    if ((rx_buf == NULL) || (tx_buf == NULL) ||
-        (rx_len == 0U) || (tx_len == 0U))
+    if (g_initialized == 0U || g_role != BSP_I2C_ROLE_SLAVE)
     {
+        g_last_error = BSP_I2C_ERR_STATE;
+        return -1;
+    }
+    if ((rx_buf == NULL) || (rx_len == 0U) ||
+        (tx_buf == NULL) || (tx_len == 0U))
+    {
+        g_last_error = BSP_I2C_ERR_PARAM;
         return -1;
     }
 
-    g_slave_rx     = rx_buf;
+    g_slave_rx = rx_buf;
     g_slave_rx_len = rx_len;
-    g_slave_tx     = tx_buf;
+    g_slave_tx = tx_buf;
     g_slave_tx_len = tx_len;
 
     /* Do NOT clear g_slave_events here: the I2C ISR may have set RX_DONE just
-       after the task's get_event() and before this re-arm; clearing it would
-       silently drop a whole received frame. Events are consumed only by the
-       atomic bsp_i2c_slave_get_event(). */
+       after the task's get_event() and before this re-arm. Events are consumed
+       only by bsp_i2c_slave_get_event(). */
 
-    return (HAL_I2C_EnableListen_IT(&hi2c1) == HAL_OK) ? 0 : -1;
-#else
-    (void)rx_buf; (void)rx_len; (void)tx_buf; (void)tx_len;
-    return -1;
-#endif
+    if (HAL_I2C_EnableListen_IT(&hi2c1) != HAL_OK)
+    {
+        g_last_error = BSP_I2C_ERR_BUS;
+        return -1;
+    }
+    return 0;
+}
+
+int bsp_i2c_slave_update_tx(const uint8_t *tx_buf, uint16_t tx_len)
+{
+    if (g_initialized == 0U || g_role != BSP_I2C_ROLE_SLAVE)
+    {
+        g_last_error = BSP_I2C_ERR_STATE;
+        return -1;
+    }
+    if ((tx_buf == NULL) || (tx_len == 0U))
+    {
+        g_last_error = BSP_I2C_ERR_PARAM;
+        return -1;
+    }
+    g_slave_tx = tx_buf;
+    g_slave_tx_len = tx_len;
+    g_last_error = BSP_I2C_ERR_NONE;
+    return 0;
 }
 
 uint8_t bsp_i2c_slave_get_event(void)
 {
-#if BSP_I2C_ROLE == BSP_I2C_ROLE_SLAVE
-    uint8_t  events;
+    uint8_t events;
     uint32_t primask;
 
-    /* The event bits are set from the I2C ISR. Read-and-clear must be atomic,
-       otherwise an event raised between the read and the clear is lost. */
     primask = __get_PRIMASK();
     __disable_irq();
     events = g_slave_events;
     g_slave_events = 0U;
     __set_PRIMASK(primask);
     return events;
-#else
-    return 0U;
-#endif
+}
+
+uint16_t bsp_i2c_slave_get_rx_count(void)
+{
+    return g_slave_rx_count;
+}
+
+uint16_t bsp_i2c_slave_get_tx_count(void)
+{
+    return g_slave_tx_count;
 }
 
 void bsp_i2c_recover(void)
 {
-    /* HAL's BERR handler sets CR1.SWRST as a workaround and does not clear
-       it. HAL_I2C_Init() toggles SWRST, releases the pins and rebuilds
-       CCR/CR2/CR1. Also used by the master after a failed transfer so a
-       stuck SCL is released. */
+    if (g_initialized == 0U)
+    {
+        return;
+    }
+    /* HAL's BERR handler sets CR1.SWRST and leaves it set, which stops the
+       peripheral. HAL_I2C_Init() rebuilds CR1/CR2/CCR and releases the pins. */
     (void)HAL_I2C_Init(&hi2c1);
 }
 
 /*==============================================================================
- *  HAL I2C callbacks
+ *  HAL I2C callbacks (runtime role dispatch)
  *============================================================================*/
 void HAL_I2C_AddrCallback(I2C_HandleTypeDef *hi2c, uint8_t TransferDirection,
                           uint16_t AddrMatchCode)
 {
-#if BSP_I2C_ROLE == BSP_I2C_ROLE_SLAVE
+    if (g_initialized == 0U || g_role != BSP_I2C_ROLE_SLAVE)
+    {
+        return;
+    }
     if ((hi2c->Instance != I2C1) || (g_slave_rx == NULL) ||
         (g_slave_tx == NULL))
     {
         return;
     }
-    if (AddrMatchCode != BSP_I2C_SLAVE_ADDR8)
+    if (AddrMatchCode != (uint16_t)((uint16_t)g_own_addr7 << 1))
     {
         return;
     }
@@ -170,6 +418,9 @@ void HAL_I2C_AddrCallback(I2C_HandleTypeDef *hi2c, uint8_t TransferDirection,
     if (TransferDirection == I2C_DIRECTION_TRANSMIT)
     {
         /* Master writes: slave receives into g_slave_rx. */
+        g_slave_dir = 1U;
+        g_slave_rx_count = 0U;
+        g_slave_events |= BSP_I2C_EVT_ADDR_WRITE;
         if (HAL_I2C_Slave_Seq_Receive_IT(hi2c, g_slave_rx, g_slave_rx_len,
                                          I2C_FIRST_AND_LAST_FRAME) != HAL_OK)
         {
@@ -178,65 +429,112 @@ void HAL_I2C_AddrCallback(I2C_HandleTypeDef *hi2c, uint8_t TransferDirection,
     }
     else
     {
+        uint8_t  *tx_ptr;
+        uint16_t  tx_len;
+
         /* Master reads: slave transmits g_slave_tx. */
-        if (HAL_I2C_Slave_Seq_Transmit_IT(hi2c, (uint8_t *)g_slave_tx,
-                                          g_slave_tx_len,
+        g_slave_dir = 2U;
+        g_slave_tx_count = 0U;
+        g_slave_events |= BSP_I2C_EVT_ADDR_READ;
+        if (g_slave_tx_len > 0U)
+        {
+            tx_ptr = (uint8_t *)g_slave_tx;
+            tx_len = g_slave_tx_len;
+        }
+        else
+        {
+            tx_ptr = g_slave_dummy_tx;
+            tx_len = BSP_I2C_DUMMY_TX_SIZE;
+        }
+        if (HAL_I2C_Slave_Seq_Transmit_IT(hi2c, tx_ptr, tx_len,
                                           I2C_FIRST_AND_LAST_FRAME) != HAL_OK)
         {
             g_slave_events |= BSP_I2C_EVT_ERROR;
         }
     }
-#else
-    (void)hi2c; (void)TransferDirection; (void)AddrMatchCode;
-#endif
 }
 
 void HAL_I2C_SlaveRxCpltCallback(I2C_HandleTypeDef *hi2c)
 {
-#if BSP_I2C_ROLE == BSP_I2C_ROLE_SLAVE
+    if (g_initialized == 0U || g_role != BSP_I2C_ROLE_SLAVE)
+    {
+        return;
+    }
     if (hi2c->Instance == I2C1)
     {
+        g_slave_rx_count = (uint16_t)(hi2c->XferSize - hi2c->XferCount);
         g_slave_events |= BSP_I2C_EVT_RX_DONE;
     }
-#else
-    (void)hi2c;
-#endif
 }
 
 void HAL_I2C_SlaveTxCpltCallback(I2C_HandleTypeDef *hi2c)
 {
-#if BSP_I2C_ROLE == BSP_I2C_ROLE_SLAVE
+    if (g_initialized == 0U || g_role != BSP_I2C_ROLE_SLAVE)
+    {
+        return;
+    }
     if (hi2c->Instance == I2C1)
     {
+        g_slave_tx_count = (uint16_t)(hi2c->XferSize - hi2c->XferCount);
         g_slave_events |= BSP_I2C_EVT_TX_DONE;
     }
-#else
-    (void)hi2c;
-#endif
 }
 
 void HAL_I2C_ListenCpltCallback(I2C_HandleTypeDef *hi2c)
 {
-#if BSP_I2C_ROLE == BSP_I2C_ROLE_SLAVE
+    if (g_initialized == 0U || g_role != BSP_I2C_ROLE_SLAVE)
+    {
+        return;
+    }
     if (hi2c->Instance == I2C1)
     {
         g_slave_events |= BSP_I2C_EVT_LISTEN;
     }
-#else
-    (void)hi2c;
-#endif
 }
 
 void HAL_I2C_ErrorCallback(I2C_HandleTypeDef *hi2c)
 {
-#if BSP_I2C_ROLE == BSP_I2C_ROLE_SLAVE
-    if (hi2c->Instance == I2C1)
+    uint32_t error_code;
+    uint16_t count;
+
+    if (g_initialized == 0U || g_role != BSP_I2C_ROLE_SLAVE)
+    {
+        return;
+    }
+    if (hi2c->Instance != I2C1)
+    {
+        return;
+    }
+
+    error_code = hi2c->ErrorCode;
+    if ((error_code & HAL_I2C_ERROR_AF) != 0U)
+    {
+        /* A master STOP / NACK before the fixed buffer length is normal for
+           variable-length transfers on HAL listen mode. Turn it into RX_DONE
+           or TX_DONE with the actual byte count instead of an error. */
+        count = (uint16_t)(hi2c->XferSize - hi2c->XferCount);
+        if (g_slave_dir == 1U)
+        {
+            if (count > 0U)
+            {
+                g_slave_rx_count = count;
+                g_slave_events |= BSP_I2C_EVT_RX_DONE;
+            }
+            else
+            {
+                g_slave_events |= BSP_I2C_EVT_LISTEN;
+            }
+        }
+        else if (g_slave_dir == 2U)
+        {
+            g_slave_tx_count = count;
+            g_slave_events |= BSP_I2C_EVT_TX_DONE;
+        }
+    }
+    else if (error_code != HAL_I2C_ERROR_NONE)
     {
         g_slave_events |= BSP_I2C_EVT_ERROR;
     }
-#else
-    (void)hi2c;
-#endif
 }
 
 /*==============================================================================

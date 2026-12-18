@@ -539,6 +539,16 @@
               <FileType>1</FileType>
               <FilePath>..\app\app_usbtoi2c.c</FilePath>
             </File>
+            <File>
+              <FileName>app_mfb.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\app\app_mfb.c</FilePath>
+            </File>
+            <File>
+              <FileName>app_mfb_proto.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\app\app_mfb_proto.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
