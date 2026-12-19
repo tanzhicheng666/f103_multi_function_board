@@ -55,7 +55,7 @@ static uint8_t  g_spi_role = MFB_SPI_ROLE_MASTER;
 static uint8_t  g_spi_mode;
 static uint8_t  g_spi_presc = 4U;
 static uint8_t  g_spi_firstbit;
-static uint8_t  g_spi_slave_mode = MFB_SPI_SLAVE_MODE_RAW;
+static uint8_t  g_spi_slave_mode = MFB_SPI_SLAVE_MODE_REG;
 static uint8_t  g_spi_last_error;
 static uint8_t  g_spi_slave_rx_buf[MFB_SPI_DATA_MAX];
 static uint16_t g_spi_slave_rx_len;
@@ -1330,7 +1330,7 @@ void app_mfb_init(void)
     g_spi_mode = 0U;
     g_spi_presc = 4U;
     g_spi_firstbit = 0U;
-    g_spi_slave_mode = MFB_SPI_SLAVE_MODE_RAW;
+    g_spi_slave_mode = MFB_SPI_SLAVE_MODE_REG;
     g_spi_last_error = MFB_STATUS_OK;
     g_spi_slave_rx_len = 0U;
     memset(g_spi_slave_rx_buf, 0, sizeof(g_spi_slave_rx_buf));

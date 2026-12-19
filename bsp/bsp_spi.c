@@ -42,7 +42,7 @@ static uint8_t g_slave_last_rx[BSP_SPI_DATA_MAX];
 static uint8_t g_slave_sent[BSP_SPI_DATA_MAX];
 static uint8_t g_slave_regs[BSP_SPI_SLAVE_MEM_SIZE];
 static uint8_t g_slave_regs_ready;
-static uint8_t g_slave_mode = BSP_SPI_SLAVE_MODE_RAW;
+static uint8_t g_slave_mode = BSP_SPI_SLAVE_MODE_REG;
 static volatile uint8_t g_slave_rw;          /* 0 = write, 1 = read        */
 static volatile uint8_t g_slave_read_addr;   /* next register to send      */
 static volatile uint8_t g_slave_write_addr;  /* next register to receive   */

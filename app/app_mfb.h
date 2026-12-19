@@ -19,7 +19,7 @@
 #define MFB_PROTO_VERSION       1U
 #define MFB_FW_VER_MAJOR        0U
 #define MFB_FW_VER_MINOR        8U
-#define MFB_FW_VER_PATCH        1U
+#define MFB_FW_VER_PATCH        2U
 
 /* ---- Command codes ---- */
 #define MFB_CMD_SYS_GET_INFO        0x01U
