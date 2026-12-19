@@ -32,6 +32,9 @@
 #define BSP_I2C_SLAVE_ADDR8   (BSP_I2C_SLAVE_ADDR7 << 1)
 #define BSP_I2C_SPEED_HZ      400000U
 
+/* ---- Slave register file: 64 bytes, 16-bit register pointer ---- */
+#define BSP_I2C_SLAVE_MEM_SIZE  64U
+
 /* ---- Error codes returned by bsp_i2c_get_last_error() ---- */
 #define BSP_I2C_ERR_NONE      0U
 #define BSP_I2C_ERR_NACK      1U
@@ -81,15 +84,26 @@ int      bsp_i2c_master_write_read(uint8_t addr7,
                                    uint8_t *read_data, uint16_t read_len,
                                    uint32_t timeout_ms);
 
-/* ---- Slave: register buffers and enter listen mode. tx_buf is copied into
-        an internal padded 128-byte buffer; tx_len must be 1..64. A plain read
-        returns from offset 0; a combined write+read uses the written 1 or 2
-        big-endian bytes as the register offset into the reply buffer. Every
-        read offers a full 64-byte window (out-of-range bytes are 0xFF). ---- */
-int      bsp_i2c_slave_start(uint8_t *rx_buf, uint16_t rx_len,
-                             const uint8_t *tx_buf, uint16_t tx_len);
+/* ---- Slave: register buffers and enter listen mode. The slave owns a
+        64-byte register file (initially 0xFF) and a 16-bit register pointer:
+          - master write of 1 byte  : sets the pointer (8-bit value)
+          - master write of >=2 bytes: first two bytes are the big-endian
+            16-bit register pointer, remaining bytes are written to the
+            register file with auto-increment
+          - master read: returns registers from the current pointer with
+            auto-increment; registers >= 64 read as 0xFF
+          - pointer is reset to 0 on STOP ---- */
+int      bsp_i2c_slave_start(uint8_t *rx_buf, uint16_t rx_len);
 
-/* ---- Slave: replace TX buffer / length without leaving listen mode. ---- */
+/* ---- Slave: write 1..(64-offset) bytes into the register file. ---- */
+int      bsp_i2c_slave_set_mem(uint16_t offset, const uint8_t *data,
+                               uint16_t len);
+
+/* ---- Slave: copy the 64-byte register file to dst. ---- */
+void     bsp_i2c_slave_copy_mem(uint8_t *dst);
+
+/* ---- Slave: legacy helper, writes bytes from offset 0 and pads the rest
+        of the register file with 0xFF. ---- */
 int      bsp_i2c_slave_update_tx(const uint8_t *tx_buf, uint16_t tx_len);
 
 /* ---- Slave: take and clear pending event flags. ---- */

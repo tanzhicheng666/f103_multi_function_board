@@ -39,6 +39,13 @@ static uint8_t g_last_error;
 static uint8_t g_slave_tx[BSP_SPI_DATA_MAX];
 static uint8_t g_slave_rx[BSP_SPI_DATA_MAX];
 static uint8_t g_slave_last_rx[BSP_SPI_DATA_MAX];
+static uint8_t g_slave_sent[BSP_SPI_DATA_MAX];
+static uint8_t g_slave_regs[BSP_SPI_SLAVE_MEM_SIZE];
+static uint8_t g_slave_regs_ready;
+static uint8_t g_slave_mode = BSP_SPI_SLAVE_MODE_RAW;
+static volatile uint8_t g_slave_rw;          /* 0 = write, 1 = read        */
+static volatile uint8_t g_slave_read_addr;   /* next register to send      */
+static volatile uint8_t g_slave_write_addr;  /* next register to receive   */
 static volatile uint16_t g_slave_rx_count;
 static volatile uint16_t g_slave_tx_index;
 static volatile uint16_t g_slave_last_rx_len;
@@ -85,9 +92,21 @@ static void slave_prepare_frame(void)
 
     g_slave_rx_count = 0U;
     g_slave_overflow = 0U;
+    g_slave_rw = 0U;
+    g_slave_read_addr = 0U;
+    g_slave_write_addr = 0U;
 
     __HAL_SPI_ENABLE(&hspi2);
-    *spi_dr() = g_slave_tx[0];
+    if (g_slave_mode == BSP_SPI_SLAVE_MODE_REG)
+    {
+        g_slave_sent[0] = 0xFFU;
+        *spi_dr() = 0xFFU;
+    }
+    else
+    {
+        g_slave_sent[0] = g_slave_tx[0];
+        *spi_dr() = g_slave_tx[0];
+    }
     g_slave_tx_index = 1U;
     __HAL_SPI_ENABLE_IT(&hspi2, SPI_IT_RXNE | SPI_IT_TXE | SPI_IT_ERR);
     g_slave_armed = 1U;
@@ -134,6 +153,12 @@ int bsp_spi_configure(uint8_t role, uint8_t mode, uint8_t presc_code,
     memset(g_slave_tx, 0xFF, sizeof(g_slave_tx));
     memset(g_slave_rx, 0U, sizeof(g_slave_rx));
     memset(g_slave_last_rx, 0U, sizeof(g_slave_last_rx));
+    memset(g_slave_sent, 0xFF, sizeof(g_slave_sent));
+    if (g_slave_regs_ready == 0U)
+    {
+        memset(g_slave_regs, 0xFF, sizeof(g_slave_regs));
+        g_slave_regs_ready = 1U;
+    }
 
     hspi2.Instance = SPI2;
     if (role == BSP_SPI_ROLE_SLAVE)
@@ -365,7 +390,78 @@ const uint8_t *bsp_spi_slave_get_rx_data(void)
 
 const uint8_t *bsp_spi_slave_get_tx_data(void)
 {
+    if (g_slave_mode == BSP_SPI_SLAVE_MODE_REG)
+    {
+        return g_slave_sent;
+    }
     return g_slave_tx;
+}
+
+int bsp_spi_slave_set_mode(uint8_t mode)
+{
+    uint32_t primask;
+
+    if ((mode != BSP_SPI_SLAVE_MODE_RAW) && (mode != BSP_SPI_SLAVE_MODE_REG))
+    {
+        g_last_error = BSP_SPI_ERR_PARAM;
+        return -1;
+    }
+    primask = __get_PRIMASK();
+    __disable_irq();
+    g_slave_mode = mode;
+    if ((g_initialized != 0U) && (g_role == BSP_SPI_ROLE_SLAVE))
+    {
+        g_slave_events = 0U;
+        g_slave_last_rx_len = 0U;
+        g_slave_last_tx_len = 0U;
+        slave_prepare_frame();
+    }
+    __set_PRIMASK(primask);
+    g_last_error = BSP_SPI_ERR_NONE;
+    return 0;
+}
+
+uint8_t bsp_spi_slave_get_mode(void)
+{
+    return g_slave_mode;
+}
+
+int bsp_spi_slave_set_mem(uint16_t offset, const uint8_t *data, uint16_t len)
+{
+    uint32_t primask;
+
+    if ((g_initialized == 0U) || (g_role != BSP_SPI_ROLE_SLAVE))
+    {
+        g_last_error = BSP_SPI_ERR_STATE;
+        return -1;
+    }
+    if ((data == NULL) || (len == 0U) ||
+        (offset >= BSP_SPI_SLAVE_MEM_SIZE) ||
+        (((uint32_t)offset + (uint32_t)len) > BSP_SPI_SLAVE_MEM_SIZE))
+    {
+        g_last_error = BSP_SPI_ERR_PARAM;
+        return -1;
+    }
+    primask = __get_PRIMASK();
+    __disable_irq();
+    memcpy(&g_slave_regs[offset], data, len);
+    __set_PRIMASK(primask);
+    g_last_error = BSP_SPI_ERR_NONE;
+    return 0;
+}
+
+void bsp_spi_slave_copy_mem(uint8_t *dst)
+{
+    uint32_t primask;
+
+    if (dst == NULL)
+    {
+        return;
+    }
+    primask = __get_PRIMASK();
+    __disable_irq();
+    memcpy(dst, g_slave_regs, BSP_SPI_SLAVE_MEM_SIZE);
+    __set_PRIMASK(primask);
 }
 
 /*==============================================================================
@@ -414,11 +510,13 @@ void bsp_spi_irq_handler(void)
 
     if ((sr & SPI_SR_RXNE) != 0U)
     {
+        uint16_t rx_index = g_slave_rx_count;
+
         value = *dr;
         (void)hspi2.Instance->SR;
-        if (g_slave_rx_count < BSP_SPI_DATA_MAX)
+        if (rx_index < BSP_SPI_DATA_MAX)
         {
-            g_slave_rx[g_slave_rx_count] = value;
+            g_slave_rx[rx_index] = value;
             g_slave_rx_count++;
         }
         else
@@ -426,20 +524,49 @@ void bsp_spi_irq_handler(void)
             g_slave_overflow = 1U;
             g_slave_events |= BSP_SPI_EVT_ERROR;
         }
+
+        if (g_slave_mode == BSP_SPI_SLAVE_MODE_REG)
+        {
+            if (rx_index == 0U)
+            {
+                g_slave_rw = (uint8_t)((value >> 7U) & 0x01U);
+                g_slave_read_addr = (uint8_t)(value & 0x7FU);
+                g_slave_write_addr = (uint8_t)(value & 0x7FU);
+            }
+            else if ((g_slave_rw == 0U) &&
+                     (g_slave_write_addr < BSP_SPI_SLAVE_MEM_SIZE))
+            {
+                g_slave_regs[g_slave_write_addr] = value;
+                g_slave_write_addr++;
+            }
+        }
         sr = hspi2.Instance->SR;
     }
 
     if (((sr & SPI_SR_TXE) != 0U) && ((cr2 & SPI_CR2_TXEIE) != 0U))
     {
+        uint8_t next = 0xFFU;
+
+        if (g_slave_mode == BSP_SPI_SLAVE_MODE_REG)
+        {
+            if ((g_slave_tx_index >= 2U) && (g_slave_rw != 0U) &&
+                (g_slave_read_addr < BSP_SPI_SLAVE_MEM_SIZE))
+            {
+                next = g_slave_regs[g_slave_read_addr];
+                g_slave_read_addr++;
+            }
+        }
+        else if (g_slave_tx_index < BSP_SPI_DATA_MAX)
+        {
+            next = g_slave_tx[g_slave_tx_index];
+        }
+
         if (g_slave_tx_index < BSP_SPI_DATA_MAX)
         {
-            *dr = g_slave_tx[g_slave_tx_index];
-            g_slave_tx_index++;
+            g_slave_sent[g_slave_tx_index] = next;
         }
-        else
-        {
-            *dr = 0xFFU;
-        }
+        *dr = next;
+        g_slave_tx_index++;
     }
 }
 

@@ -18,7 +18,7 @@
 /* ---- Protocol info ---- */
 #define MFB_PROTO_VERSION       1U
 #define MFB_FW_VER_MAJOR        0U
-#define MFB_FW_VER_MINOR        6U
+#define MFB_FW_VER_MINOR        7U
 
 /* ---- Command codes ---- */
 #define MFB_CMD_SYS_GET_INFO        0x01U
@@ -34,6 +34,8 @@
 #define MFB_CMD_I2C_SLAVE_CLEAR_RX  0x31U
 #define MFB_CMD_I2C_EVENT           0x32U
 #define MFB_CMD_I2C_GET_RX          0x33U
+#define MFB_CMD_I2C_SLAVE_SET_MEM   0x34U
+#define MFB_CMD_I2C_SLAVE_GET_MEM   0x35U
 #define MFB_CMD_UART_TX             0x40U
 #define MFB_CMD_UART_RX             0x41U
 #define MFB_CMD_SPI_GET_STATE       0x50U
@@ -44,6 +46,9 @@
 #define MFB_CMD_SPI_SLAVE_CLEAR_RX  0x71U
 #define MFB_CMD_SPI_EVENT           0x72U
 #define MFB_CMD_SPI_GET_RX          0x73U
+#define MFB_CMD_SPI_SLAVE_SET_MODE  0x74U
+#define MFB_CMD_SPI_SLAVE_SET_MEM   0x75U
+#define MFB_CMD_SPI_SLAVE_GET_MEM   0x76U
 
 /* ---- Active mode values ---- */
 #define MFB_MODE_UART               0U
@@ -61,6 +66,10 @@
 /* ---- SPI role values ---- */
 #define MFB_SPI_ROLE_MASTER         0U
 #define MFB_SPI_ROLE_SLAVE          1U
+
+/* ---- SPI slave reply modes ---- */
+#define MFB_SPI_SLAVE_MODE_RAW      0U
+#define MFB_SPI_SLAVE_MODE_REG      1U
 
 /* ---- SPI event codes (CMD_SPI_EVENT payload[0]) ---- */
 #define MFB_SPI_EVT_RX_DONE         1U
@@ -100,6 +109,7 @@
 #define MFB_I2C_DATA_MAX            64U
 #define MFB_UART_DATA_MAX           64U
 #define MFB_SPI_DATA_MAX            64U
+#define MFB_SLAVE_MEM_SIZE          64U
 
 /* ---- Application API ---- */
 void    app_mfb_init(void);

@@ -44,6 +44,11 @@
 
 /* ---- Data limits ---- */
 #define BSP_SPI_DATA_MAX        64U
+#define BSP_SPI_SLAVE_MEM_SIZE  64U
+
+/* ---- Slave reply modes ---- */
+#define BSP_SPI_SLAVE_MODE_RAW  0U   /* CS frame returns reply buffer from byte 0 */
+#define BSP_SPI_SLAVE_MODE_REG  1U   /* register file with command byte       */
 
 /* ---- Error codes (same values as MFB protocol status) ---- */
 #define BSP_SPI_ERR_NONE        0U
@@ -89,6 +94,22 @@ int      bsp_spi_slave_start(const uint8_t *tx, uint16_t tx_len);
 /* ---- Slave: replace the reply buffer without disturbing the current
         frame. len must be 1..64. ---- */
 int      bsp_spi_slave_update_tx(const uint8_t *tx, uint16_t tx_len);
+
+/* ---- Slave: select reply mode (RAW / REG). REG mode frame format:
+        byte 0 = command: bit7 = R/W (1 = read, 0 = write), bits6..0 = register
+        address (0..63). Write: following bytes are written to the register
+        file with auto-increment. Read: byte 1 is a dummy (slave sends 0xFF),
+        bytes 2.. return register data with auto-increment; addresses >= 64
+        return 0xFF. ---- */
+int      bsp_spi_slave_set_mode(uint8_t mode);
+uint8_t  bsp_spi_slave_get_mode(void);
+
+/* ---- Slave: write 1..(64-offset) bytes into the register file. ---- */
+int      bsp_spi_slave_set_mem(uint16_t offset, const uint8_t *data,
+                               uint16_t len);
+
+/* ---- Slave: copy the 64-byte register file to dst. ---- */
+void     bsp_spi_slave_copy_mem(uint8_t *dst);
 
 /* ---- Slave: take and clear pending event flags. ---- */
 uint8_t  bsp_spi_slave_get_event(void);

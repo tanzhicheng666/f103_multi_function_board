@@ -22,9 +22,8 @@
 
 I2C_HandleTypeDef hi2c1;
 
-/* ---- Slave TX window: 64 bytes from any register offset 0..63 ---- */
-#define BSP_I2C_SLAVE_TX_WINDOW   64U
-#define BSP_I2C_SLAVE_TX_BUF_SIZE (BSP_I2C_SLAVE_TX_WINDOW * 2U)
+/* ---- Slave register file: 64 bytes, 16-bit register pointer ---- */
+#define BSP_I2C_SLAVE_MEM_SIZE   64U
 
 /* ---- Runtime configuration ---- */
 static uint8_t  g_initialized;
@@ -37,11 +36,15 @@ static uint8_t  g_last_error;
 static uint8_t        *g_slave_rx;
 static uint16_t        g_slave_rx_len;
 static volatile uint16_t g_slave_rx_count;
-static uint8_t         g_slave_tx_buf[BSP_I2C_SLAVE_TX_BUF_SIZE];
+static uint8_t         g_slave_regs[BSP_I2C_SLAVE_MEM_SIZE];
+static uint8_t         g_slave_regs_ready;
+static uint8_t         g_slave_tx_win[BSP_I2C_SLAVE_MEM_SIZE];
 static const uint8_t  * volatile g_slave_tx_active;
 static volatile uint16_t g_slave_tx_count;
 static volatile uint8_t g_slave_events;
 static volatile uint8_t g_slave_dir;          /* 0 none, 1 rx, 2 tx */
+static volatile uint16_t g_slave_reg_ptr;
+static volatile uint8_t g_slave_write_applied;
 
 /*==============================================================================
  *  Function: static uint8_t map_hal_error(HAL_StatusTypeDef status,
@@ -98,11 +101,18 @@ int bsp_i2c_configure(uint8_t role, uint32_t speed_hz, uint8_t own_addr7)
     g_slave_rx = NULL;
     g_slave_rx_len = 0U;
     g_slave_rx_count = 0U;
-    memset(g_slave_tx_buf, 0xFF, sizeof(g_slave_tx_buf));
+    if (g_slave_regs_ready == 0U)
+    {
+        memset(g_slave_regs, 0xFF, sizeof(g_slave_regs));
+        g_slave_regs_ready = 1U;
+    }
+    memset(g_slave_tx_win, 0xFF, sizeof(g_slave_tx_win));
     g_slave_tx_active = NULL;
     g_slave_tx_count = 0U;
     g_slave_events = 0U;
     g_slave_dir = 0U;
+    g_slave_reg_ptr = 0U;
+    g_slave_write_applied = 0U;
 
     hi2c1.Instance = I2C1;
     hi2c1.Init.ClockSpeed = speed_hz;
@@ -154,6 +164,8 @@ void bsp_i2c_deinit(void)
     g_slave_tx_active = NULL;
     g_slave_events = 0U;
     g_slave_dir = 0U;
+    g_slave_reg_ptr = 0U;
+    g_slave_write_applied = 0U;
 }
 
 uint8_t bsp_i2c_get_role(void)
@@ -293,43 +305,79 @@ int bsp_i2c_master_write_read(uint8_t addr7,
 }
 
 /*==============================================================================
- *  Function: static void slave_tx_load(const uint8_t *src, uint16_t len)
- *  brief:    Copy reply bytes into the internal 128-byte TX buffer and pad the
- *            rest with 0xFF. The extra 64 bytes let any register offset 0..63
- *            offer a full 64-byte read window without overrunning the buffer.
+ *  Function: static void slave_apply_write(void)
+ *  brief:    Apply a buffered write phase to the register file (once per
+ *            transaction). 1 byte = 8-bit pointer value; 2 or more bytes =
+ *            big-endian 16-bit register pointer followed by data bytes which
+ *            are stored with auto-increment.
  *============================================================================*/
-static void slave_tx_load(const uint8_t *src, uint16_t len)
+static void slave_apply_write(void)
 {
+    uint16_t count;
+    uint16_t ptr;
     uint16_t i;
 
-    if (len > BSP_I2C_SLAVE_TX_WINDOW)
+    if ((g_slave_dir != 1U) || (g_slave_write_applied != 0U))
     {
-        len = BSP_I2C_SLAVE_TX_WINDOW;
+        return;
     }
-    for (i = 0U; i < len; i++)
+    g_slave_write_applied = 1U;
+
+    count = g_slave_rx_count;
+    if (count == 0U)
     {
-        g_slave_tx_buf[i] = src[i];
+        return;
     }
-    for (i = len; i < BSP_I2C_SLAVE_TX_BUF_SIZE; i++)
+    if (count == 1U)
     {
-        g_slave_tx_buf[i] = 0xFFU;
+        g_slave_reg_ptr = (uint16_t)g_slave_rx[0];
+        return;
     }
+
+    ptr = (uint16_t)(((uint16_t)g_slave_rx[0] << 8U) |
+                     (uint16_t)g_slave_rx[1]);
+    for (i = 2U; i < count; i++)
+    {
+        if (ptr < BSP_I2C_SLAVE_MEM_SIZE)
+        {
+            g_slave_regs[ptr] = g_slave_rx[i];
+        }
+        ptr++;
+    }
+    g_slave_reg_ptr = ptr;
+}
+
+/*==============================================================================
+ *  Function: static void slave_build_tx_window(void)
+ *  brief:    Build the 64-byte read window starting at the current register
+ *            pointer; bytes at register addresses >= 64 are 0xFF.
+ *============================================================================*/
+static void slave_build_tx_window(void)
+{
+    uint16_t base = g_slave_reg_ptr;
+    uint16_t i;
+
+    for (i = 0U; i < BSP_I2C_SLAVE_MEM_SIZE; i++)
+    {
+        uint16_t addr = (uint16_t)(base + i);
+
+        g_slave_tx_win[i] = (addr < BSP_I2C_SLAVE_MEM_SIZE) ?
+                            g_slave_regs[addr] : 0xFFU;
+    }
+    g_slave_tx_active = g_slave_tx_win;
 }
 
 /*==============================================================================
  *  Slave API
  *============================================================================*/
-int bsp_i2c_slave_start(uint8_t *rx_buf, uint16_t rx_len,
-                        const uint8_t *tx_buf, uint16_t tx_len)
+int bsp_i2c_slave_start(uint8_t *rx_buf, uint16_t rx_len)
 {
     if (g_initialized == 0U || g_role != BSP_I2C_ROLE_SLAVE)
     {
         g_last_error = BSP_I2C_ERR_STATE;
         return -1;
     }
-    if ((rx_buf == NULL) || (rx_len == 0U) ||
-        (tx_buf == NULL) || (tx_len == 0U) ||
-        (tx_len > BSP_I2C_SLAVE_TX_WINDOW))
+    if ((rx_buf == NULL) || (rx_len == 0U))
     {
         g_last_error = BSP_I2C_ERR_PARAM;
         return -1;
@@ -337,7 +385,6 @@ int bsp_i2c_slave_start(uint8_t *rx_buf, uint16_t rx_len,
 
     g_slave_rx = rx_buf;
     g_slave_rx_len = rx_len;
-    slave_tx_load(tx_buf, tx_len);
 
     /* Do NOT clear g_slave_events here: the I2C ISR may have set RX_DONE just
        after the task's get_event() and before this re-arm. Events are consumed
@@ -351,20 +398,75 @@ int bsp_i2c_slave_start(uint8_t *rx_buf, uint16_t rx_len,
     return 0;
 }
 
+int bsp_i2c_slave_set_mem(uint16_t offset, const uint8_t *data, uint16_t len)
+{
+    uint32_t primask;
+
+    if (g_initialized == 0U || g_role != BSP_I2C_ROLE_SLAVE)
+    {
+        g_last_error = BSP_I2C_ERR_STATE;
+        return -1;
+    }
+    if ((data == NULL) || (len == 0U) ||
+        (offset >= BSP_I2C_SLAVE_MEM_SIZE) ||
+        (((uint32_t)offset + (uint32_t)len) > BSP_I2C_SLAVE_MEM_SIZE))
+    {
+        g_last_error = BSP_I2C_ERR_PARAM;
+        return -1;
+    }
+
+    primask = __get_PRIMASK();
+    __disable_irq();
+    memcpy(&g_slave_regs[offset], data, len);
+    __set_PRIMASK(primask);
+    g_last_error = BSP_I2C_ERR_NONE;
+    return 0;
+}
+
+void bsp_i2c_slave_copy_mem(uint8_t *dst)
+{
+    uint32_t primask;
+
+    if (dst == NULL)
+    {
+        return;
+    }
+    primask = __get_PRIMASK();
+    __disable_irq();
+    memcpy(dst, g_slave_regs, BSP_I2C_SLAVE_MEM_SIZE);
+    __set_PRIMASK(primask);
+}
+
 int bsp_i2c_slave_update_tx(const uint8_t *tx_buf, uint16_t tx_len)
 {
+    uint8_t tmp[BSP_I2C_SLAVE_MEM_SIZE];
+    uint32_t primask;
+    uint16_t i;
+
     if (g_initialized == 0U || g_role != BSP_I2C_ROLE_SLAVE)
     {
         g_last_error = BSP_I2C_ERR_STATE;
         return -1;
     }
     if ((tx_buf == NULL) || (tx_len == 0U) ||
-        (tx_len > BSP_I2C_SLAVE_TX_WINDOW))
+        (tx_len > BSP_I2C_SLAVE_MEM_SIZE))
     {
         g_last_error = BSP_I2C_ERR_PARAM;
         return -1;
     }
-    slave_tx_load(tx_buf, tx_len);
+    for (i = 0U; i < tx_len; i++)
+    {
+        tmp[i] = tx_buf[i];
+    }
+    for (i = tx_len; i < BSP_I2C_SLAVE_MEM_SIZE; i++)
+    {
+        tmp[i] = 0xFFU;
+    }
+
+    primask = __get_PRIMASK();
+    __disable_irq();
+    memcpy(g_slave_regs, tmp, BSP_I2C_SLAVE_MEM_SIZE);
+    __set_PRIMASK(primask);
     g_last_error = BSP_I2C_ERR_NONE;
     return 0;
 }
@@ -432,6 +534,7 @@ void HAL_I2C_AddrCallback(I2C_HandleTypeDef *hi2c, uint8_t TransferDirection,
         /* Master writes: slave receives into g_slave_rx. */
         g_slave_dir = 1U;
         g_slave_rx_count = 0U;
+        g_slave_write_applied = 0U;
         g_slave_events |= BSP_I2C_EVT_ADDR_WRITE;
         if (HAL_I2C_Slave_Seq_Receive_IT(hi2c, g_slave_rx, g_slave_rx_len,
                                          I2C_FIRST_AND_LAST_FRAME) != HAL_OK)
@@ -443,12 +546,10 @@ void HAL_I2C_AddrCallback(I2C_HandleTypeDef *hi2c, uint8_t TransferDirection,
     {
         uint8_t  *tx_ptr;
         uint16_t  tx_len;
-        uint16_t  offset = 0U;
 
         /* Master reads. If this repeated start follows a write phase inside
-           the same transfer, the written bytes are a 1 or 2 byte big-endian
-           register address used as an offset into the reply buffer. The
-           partial write is reported as RX_DONE as well. */
+           the same transfer, apply the write (pointer / register data)
+           first. A plain read uses the current pointer (0 after STOP). */
         if (g_slave_dir == 1U)
         {
             uint16_t rx_count = (uint16_t)(hi2c->XferSize - hi2c->XferCount);
@@ -457,32 +558,16 @@ void HAL_I2C_AddrCallback(I2C_HandleTypeDef *hi2c, uint8_t TransferDirection,
             {
                 g_slave_rx_count = rx_count;
                 g_slave_events |= BSP_I2C_EVT_RX_DONE;
-                if (rx_count == 1U)
-                {
-                    offset = g_slave_rx[0];
-                }
-                else
-                {
-                    offset = (uint16_t)(((uint16_t)g_slave_rx[0] << 8) |
-                                        (uint16_t)g_slave_rx[1]);
-                }
+                slave_apply_write();
             }
         }
 
         g_slave_dir = 2U;
         g_slave_tx_count = 0U;
         g_slave_events |= BSP_I2C_EVT_ADDR_READ;
-        if (offset < BSP_I2C_SLAVE_TX_WINDOW)
-        {
-            tx_ptr = &g_slave_tx_buf[offset];
-        }
-        else
-        {
-            /* Out-of-range register: reply with the 0xFF padding area. */
-            tx_ptr = &g_slave_tx_buf[BSP_I2C_SLAVE_TX_WINDOW];
-        }
-        tx_len = BSP_I2C_SLAVE_TX_WINDOW;
-        g_slave_tx_active = tx_ptr;
+        slave_build_tx_window();
+        tx_ptr = g_slave_tx_win;
+        tx_len = BSP_I2C_SLAVE_MEM_SIZE;
         if (HAL_I2C_Slave_Seq_Transmit_IT(hi2c, tx_ptr, tx_len,
                                           I2C_FIRST_AND_LAST_FRAME) != HAL_OK)
         {
@@ -501,6 +586,7 @@ void HAL_I2C_SlaveRxCpltCallback(I2C_HandleTypeDef *hi2c)
     {
         g_slave_rx_count = (uint16_t)(hi2c->XferSize - hi2c->XferCount);
         g_slave_events |= BSP_I2C_EVT_RX_DONE;
+        slave_apply_write();
     }
 }
 
@@ -525,7 +611,10 @@ void HAL_I2C_ListenCpltCallback(I2C_HandleTypeDef *hi2c)
     }
     if (hi2c->Instance == I2C1)
     {
+        slave_apply_write();      /* apply a write that ended with STOP */
         g_slave_dir = 0U;         /* STOP ends any combined transaction */
+        g_slave_reg_ptr = 0U;     /* pointer resets to 0 on STOP */
+        g_slave_write_applied = 0U;
         g_slave_events |= BSP_I2C_EVT_LISTEN;
     }
 }
@@ -557,6 +646,7 @@ void HAL_I2C_ErrorCallback(I2C_HandleTypeDef *hi2c)
             {
                 g_slave_rx_count = count;
                 g_slave_events |= BSP_I2C_EVT_RX_DONE;
+                slave_apply_write();
             }
             else
             {

@@ -55,6 +55,7 @@ static uint8_t  g_spi_role = MFB_SPI_ROLE_MASTER;
 static uint8_t  g_spi_mode;
 static uint8_t  g_spi_presc = 4U;
 static uint8_t  g_spi_firstbit;
+static uint8_t  g_spi_slave_mode = MFB_SPI_SLAVE_MODE_RAW;
 static uint8_t  g_spi_last_error;
 static uint8_t  g_spi_slave_rx_buf[MFB_SPI_DATA_MAX];
 static uint16_t g_spi_slave_rx_len;
@@ -126,8 +127,7 @@ static void i2c_ensure_default_tx(void)
 static void i2c_arm_slave(void)
 {
     i2c_ensure_default_tx();
-    (void)bsp_i2c_slave_start(g_slave_rx_buf, MFB_I2C_DATA_MAX,
-                              g_slave_tx_buf, MFB_I2C_DATA_MAX);
+    (void)bsp_i2c_slave_start(g_slave_rx_buf, MFB_I2C_DATA_MAX);
 }
 
 /*==============================================================================
@@ -266,6 +266,7 @@ static uint8_t app_mfb_enter_mode(uint8_t mode)
         g_spi_slave_rx_len = 0U;
         if (g_spi_role == MFB_SPI_ROLE_SLAVE)
         {
+            (void)bsp_spi_slave_set_mode(g_spi_slave_mode);
             spi_arm_slave();
         }
     }
@@ -368,9 +369,12 @@ static void handle_i2c_set_role(uint8_t seq, const uint8_t *payload,
     status = MFB_STATUS_OK;
     if (role == MFB_I2C_ROLE_SLAVE)
     {
+        /* Entering slave role starts with a clean 0xFF register file. */
+        memset(g_slave_tx_buf, 0xFF, sizeof(g_slave_tx_buf));
+        g_slave_tx_len = 1U;
+        (void)bsp_i2c_slave_update_tx(g_slave_tx_buf, 1U);
         i2c_ensure_default_tx();
-        if (bsp_i2c_slave_start(g_slave_rx_buf, MFB_I2C_DATA_MAX,
-                                g_slave_tx_buf, MFB_I2C_DATA_MAX) != 0)
+        if (bsp_i2c_slave_start(g_slave_rx_buf, MFB_I2C_DATA_MAX) != 0)
         {
             status = MFB_STATUS_BUS_ERROR;
         }
@@ -646,6 +650,57 @@ static void handle_i2c_slave_clear_rx(uint8_t seq)
     send_status(MFB_CMD_I2C_SLAVE_CLEAR_RX, seq, MFB_STATUS_OK);
 }
 
+static void handle_i2c_slave_set_mem(uint8_t seq, const uint8_t *payload,
+                                     uint8_t len)
+{
+    uint8_t offset;
+    uint16_t data_len;
+    uint8_t resp[3];
+
+    if (g_i2c_role != MFB_I2C_ROLE_SLAVE)
+    {
+        send_status(MFB_CMD_I2C_SLAVE_SET_MEM, seq,
+                    MFB_STATUS_STATE_NOT_ALLOWED);
+        return;
+    }
+    if (len < 2U)
+    {
+        send_status(MFB_CMD_I2C_SLAVE_SET_MEM, seq,
+                    MFB_STATUS_INVALID_PARAM);
+        return;
+    }
+    offset = payload[0];
+    data_len = (uint16_t)(len - 1U);
+    if ((offset >= MFB_SLAVE_MEM_SIZE) ||
+        (((uint32_t)offset + (uint32_t)data_len) > MFB_SLAVE_MEM_SIZE))
+    {
+        send_status(MFB_CMD_I2C_SLAVE_SET_MEM, seq,
+                    MFB_STATUS_INVALID_PARAM);
+        return;
+    }
+    if (bsp_i2c_slave_set_mem(offset, &payload[1], data_len) != 0)
+    {
+        send_status(MFB_CMD_I2C_SLAVE_SET_MEM, seq, bsp_i2c_get_last_error());
+        return;
+    }
+    memcpy(&g_slave_tx_buf[offset], &payload[1], data_len);
+
+    resp[0] = MFB_STATUS_OK;
+    resp[1] = offset;
+    resp[2] = (uint8_t)data_len;
+    mfb_proto_send_frame(MFB_CMD_I2C_SLAVE_SET_MEM, seq, resp, 3U);
+}
+
+static void handle_i2c_slave_get_mem(uint8_t seq)
+{
+    uint8_t resp[1U + MFB_SLAVE_MEM_SIZE];
+
+    resp[0] = MFB_STATUS_OK;
+    bsp_i2c_slave_copy_mem(&resp[1]);
+    mfb_proto_send_frame(MFB_CMD_I2C_SLAVE_GET_MEM, seq, resp,
+                         (uint8_t)(1U + MFB_SLAVE_MEM_SIZE));
+}
+
 static void handle_i2c_get_rx(uint8_t seq)
 {
     uint8_t resp[2U + MFB_I2C_DATA_MAX];
@@ -667,7 +722,7 @@ static void handle_i2c_get_rx(uint8_t seq)
 
 static void handle_spi_get_state(uint8_t seq)
 {
-    uint8_t resp[7];
+    uint8_t resp[8];
     uint8_t armed;
 
     armed = 0U;
@@ -682,7 +737,8 @@ static void handle_spi_get_state(uint8_t seq)
     resp[4] = g_spi_firstbit;
     resp[5] = armed;
     resp[6] = g_spi_last_error;
-    mfb_proto_send_frame(MFB_CMD_SPI_GET_STATE, seq, resp, 7U);
+    resp[7] = g_spi_slave_mode;
+    mfb_proto_send_frame(MFB_CMD_SPI_GET_STATE, seq, resp, 8U);
 }
 
 static void handle_spi_set_role(uint8_t seq, const uint8_t *payload,
@@ -717,7 +773,12 @@ static void handle_spi_set_role(uint8_t seq, const uint8_t *payload,
     status = MFB_STATUS_OK;
     if (role == MFB_SPI_ROLE_SLAVE)
     {
+        /* Entering slave role starts with a clean 0xFF register file. */
+        memset(g_spi_slave_tx_buf, 0xFF, sizeof(g_spi_slave_tx_buf));
+        g_spi_slave_tx_len = 1U;
+        (void)bsp_spi_slave_set_mem(0U, g_spi_slave_tx_buf, MFB_SLAVE_MEM_SIZE);
         spi_ensure_default_tx();
+        (void)bsp_spi_slave_set_mode(g_spi_slave_mode);
         if (bsp_spi_slave_start(g_spi_slave_tx_buf, g_spi_slave_tx_len) != 0)
         {
             status = bsp_spi_get_last_error();
@@ -855,6 +916,92 @@ static void handle_spi_get_rx(uint8_t seq)
     mfb_proto_send_frame(MFB_CMD_SPI_GET_RX, seq, resp, (uint8_t)(2U + count));
 }
 
+static void handle_spi_slave_set_mode(uint8_t seq, const uint8_t *payload,
+                                      uint8_t len)
+{
+    uint8_t mode;
+
+    if (g_spi_role != MFB_SPI_ROLE_SLAVE)
+    {
+        send_status(MFB_CMD_SPI_SLAVE_SET_MODE, seq,
+                    MFB_STATUS_STATE_NOT_ALLOWED);
+        return;
+    }
+    if (len < 1U)
+    {
+        send_status(MFB_CMD_SPI_SLAVE_SET_MODE, seq,
+                    MFB_STATUS_INVALID_PARAM);
+        return;
+    }
+    mode = payload[0];
+    if ((mode != MFB_SPI_SLAVE_MODE_RAW) && (mode != MFB_SPI_SLAVE_MODE_REG))
+    {
+        send_status(MFB_CMD_SPI_SLAVE_SET_MODE, seq,
+                    MFB_STATUS_INVALID_PARAM);
+        return;
+    }
+    if (bsp_spi_slave_set_mode(mode) != 0)
+    {
+        send_status(MFB_CMD_SPI_SLAVE_SET_MODE, seq, bsp_spi_get_last_error());
+        return;
+    }
+    g_spi_slave_mode = mode;
+    g_spi_last_error = MFB_STATUS_OK;
+    send_status(MFB_CMD_SPI_SLAVE_SET_MODE, seq, MFB_STATUS_OK);
+}
+
+static void handle_spi_slave_set_mem(uint8_t seq, const uint8_t *payload,
+                                     uint8_t len)
+{
+    uint8_t offset;
+    uint16_t data_len;
+    uint8_t resp[3];
+
+    if (g_spi_role != MFB_SPI_ROLE_SLAVE)
+    {
+        send_status(MFB_CMD_SPI_SLAVE_SET_MEM, seq,
+                    MFB_STATUS_STATE_NOT_ALLOWED);
+        return;
+    }
+    if (len < 2U)
+    {
+        send_status(MFB_CMD_SPI_SLAVE_SET_MEM, seq,
+                    MFB_STATUS_INVALID_PARAM);
+        return;
+    }
+    offset = payload[0];
+    data_len = (uint16_t)(len - 1U);
+    if ((offset >= MFB_SLAVE_MEM_SIZE) ||
+        (((uint32_t)offset + (uint32_t)data_len) > MFB_SLAVE_MEM_SIZE))
+    {
+        send_status(MFB_CMD_SPI_SLAVE_SET_MEM, seq,
+                    MFB_STATUS_INVALID_PARAM);
+        return;
+    }
+    if (bsp_spi_slave_set_mem(offset, &payload[1], data_len) != 0)
+    {
+        send_status(MFB_CMD_SPI_SLAVE_SET_MEM, seq,
+                    bsp_spi_get_last_error());
+        return;
+    }
+    memcpy(&g_spi_slave_tx_buf[offset], &payload[1], data_len);
+
+    resp[0] = MFB_STATUS_OK;
+    resp[1] = offset;
+    resp[2] = (uint8_t)data_len;
+    mfb_proto_send_frame(MFB_CMD_SPI_SLAVE_SET_MEM, seq, resp, 3U);
+}
+
+static void handle_spi_slave_get_mem(uint8_t seq)
+{
+    uint8_t resp[1U + MFB_SLAVE_MEM_SIZE];
+
+    resp[0] = MFB_STATUS_OK;
+    bsp_spi_slave_copy_mem(&resp[1]);
+    mfb_proto_send_frame(MFB_CMD_SPI_SLAVE_GET_MEM, seq, resp,
+                         (uint8_t)(1U + MFB_SLAVE_MEM_SIZE));
+}
+
 static void handle_uart_tx(uint8_t seq, const uint8_t *payload, uint8_t len)
 {
     uint16_t sent;
@@ -905,7 +1052,10 @@ static void dispatch_command(void)
     if ((cmd == MFB_CMD_SPI_GET_STATE) || (cmd == MFB_CMD_SPI_SET_ROLE) ||
         (cmd == MFB_CMD_SPI_SET_CONFIG) || (cmd == MFB_CMD_SPI_MASTER_XFER) ||
         (cmd == MFB_CMD_SPI_SLAVE_SET_TX) ||
-        (cmd == MFB_CMD_SPI_SLAVE_CLEAR_RX) || (cmd == MFB_CMD_SPI_GET_RX))
+        (cmd == MFB_CMD_SPI_SLAVE_CLEAR_RX) || (cmd == MFB_CMD_SPI_GET_RX) ||
+        (cmd == MFB_CMD_SPI_SLAVE_SET_MODE) ||
+        (cmd == MFB_CMD_SPI_SLAVE_SET_MEM) ||
+        (cmd == MFB_CMD_SPI_SLAVE_GET_MEM))
     {
         if (g_mode != MFB_MODE_SPI)
         {
@@ -920,7 +1070,9 @@ static void dispatch_command(void)
         (cmd == MFB_CMD_I2C_MASTER_WRITE) || (cmd == MFB_CMD_I2C_MASTER_READ) ||
         (cmd == MFB_CMD_I2C_MASTER_WR_READ) ||
         (cmd == MFB_CMD_I2C_SLAVE_SET_TX) ||
-        (cmd == MFB_CMD_I2C_SLAVE_CLEAR_RX) || (cmd == MFB_CMD_I2C_GET_RX))
+        (cmd == MFB_CMD_I2C_SLAVE_CLEAR_RX) || (cmd == MFB_CMD_I2C_GET_RX) ||
+        (cmd == MFB_CMD_I2C_SLAVE_SET_MEM) ||
+        (cmd == MFB_CMD_I2C_SLAVE_GET_MEM))
     {
         if (g_mode != MFB_MODE_I2C)
         {
@@ -961,6 +1113,12 @@ static void dispatch_command(void)
         case MFB_CMD_I2C_GET_RX:
             handle_i2c_get_rx(seq);
             break;
+        case MFB_CMD_I2C_SLAVE_SET_MEM:
+            handle_i2c_slave_set_mem(seq, payload, len);
+            break;
+        case MFB_CMD_I2C_SLAVE_GET_MEM:
+            handle_i2c_slave_get_mem(seq);
+            break;
         case MFB_CMD_SPI_GET_STATE:
             handle_spi_get_state(seq);
             break;
@@ -981,6 +1139,15 @@ static void dispatch_command(void)
             break;
         case MFB_CMD_SPI_GET_RX:
             handle_spi_get_rx(seq);
+            break;
+        case MFB_CMD_SPI_SLAVE_SET_MODE:
+            handle_spi_slave_set_mode(seq, payload, len);
+            break;
+        case MFB_CMD_SPI_SLAVE_SET_MEM:
+            handle_spi_slave_set_mem(seq, payload, len);
+            break;
+        case MFB_CMD_SPI_SLAVE_GET_MEM:
+            handle_spi_slave_get_mem(seq);
             break;
         default:
             send_status(cmd, seq, MFB_STATUS_NOT_SUPPORTED);
@@ -1162,6 +1329,7 @@ void app_mfb_init(void)
     g_spi_mode = 0U;
     g_spi_presc = 4U;
     g_spi_firstbit = 0U;
+    g_spi_slave_mode = MFB_SPI_SLAVE_MODE_RAW;
     g_spi_last_error = MFB_STATUS_OK;
     g_spi_slave_rx_len = 0U;
     memset(g_spi_slave_rx_buf, 0, sizeof(g_spi_slave_rx_buf));
