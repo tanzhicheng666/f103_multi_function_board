@@ -32,7 +32,7 @@
 #define BSP_I2C_SLAVE_ADDR8   (BSP_I2C_SLAVE_ADDR7 << 1)
 #define BSP_I2C_SPEED_HZ      400000U
 
-/* ---- Slave register file: 64 bytes, 16-bit register pointer ---- */
+/* ---- Slave register file: 64 bytes, 8-bit register pointer ---- */
 #define BSP_I2C_SLAVE_MEM_SIZE  64U
 
 /* ---- Error codes returned by bsp_i2c_get_last_error() ---- */
@@ -85,11 +85,12 @@ int      bsp_i2c_master_write_read(uint8_t addr7,
                                    uint32_t timeout_ms);
 
 /* ---- Slave: register buffers and enter listen mode. The slave owns a
-        64-byte register file (initially 0xFF) and a 16-bit register pointer:
-          - master write of 1 byte  : sets the pointer (8-bit value)
-          - master write of >=2 bytes: first two bytes are the big-endian
-            16-bit register pointer, remaining bytes are written to the
-            register file with auto-increment
+        64-byte register file (initially 0xFF) and an 8-bit register pointer:
+          - master write of 1 byte  : sets the pointer (0..255)
+          - master write of >=2 bytes: first byte is the pointer, remaining
+            bytes are written to the register file from that pointer with
+            auto-increment (only registers 0..63 exist; pointer >= 64
+            ignores writes)
           - master read: returns registers from the current pointer with
             auto-increment; registers >= 64 read as 0xFF
           - pointer is reset to 0 on STOP ---- */

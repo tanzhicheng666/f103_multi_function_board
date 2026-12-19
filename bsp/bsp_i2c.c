@@ -22,7 +22,7 @@
 
 I2C_HandleTypeDef hi2c1;
 
-/* ---- Slave register file: 64 bytes, 16-bit register pointer ---- */
+/* ---- Slave register file: 64 bytes, 8-bit register pointer ---- */
 #define BSP_I2C_SLAVE_MEM_SIZE   64U
 
 /* ---- Runtime configuration ---- */
@@ -307,9 +307,9 @@ int bsp_i2c_master_write_read(uint8_t addr7,
 /*==============================================================================
  *  Function: static void slave_apply_write(void)
  *  brief:    Apply a buffered write phase to the register file (once per
- *            transaction). 1 byte = 8-bit pointer value; 2 or more bytes =
- *            big-endian 16-bit register pointer followed by data bytes which
- *            are stored with auto-increment.
+ *            transaction). First byte = 8-bit register pointer; 1 byte only
+ *            sets the pointer, further bytes are written from that pointer
+ *            with auto-increment.
  *============================================================================*/
 static void slave_apply_write(void)
 {
@@ -328,15 +328,9 @@ static void slave_apply_write(void)
     {
         return;
     }
-    if (count == 1U)
-    {
-        g_slave_reg_ptr = (uint16_t)g_slave_rx[0];
-        return;
-    }
 
-    ptr = (uint16_t)(((uint16_t)g_slave_rx[0] << 8U) |
-                     (uint16_t)g_slave_rx[1]);
-    for (i = 2U; i < count; i++)
+    ptr = (uint16_t)g_slave_rx[0];
+    for (i = 1U; i < count; i++)
     {
         if (ptr < BSP_I2C_SLAVE_MEM_SIZE)
         {
