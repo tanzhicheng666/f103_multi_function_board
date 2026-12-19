@@ -48,7 +48,11 @@
 
 /* ---- Slave reply modes ---- */
 #define BSP_SPI_SLAVE_MODE_RAW  0U   /* CS frame returns reply buffer from byte 0 */
-#define BSP_SPI_SLAVE_MODE_REG  1U   /* register file with command byte       */
+#define BSP_SPI_SLAVE_MODE_REG  1U   /* register file with command opcodes     */
+
+/* ---- Register-mode opcodes (SPI-native, Flash-like) ---- */
+#define BSP_SPI_OP_WRITE_REGS   0x02U  /* [02][addr][data...]                   */
+#define BSP_SPI_OP_READ_REGS    0x03U  /* [03][addr][dummy][data...]            */
 
 /* ---- Error codes (same values as MFB protocol status) ---- */
 #define BSP_SPI_ERR_NONE        0U
@@ -95,12 +99,14 @@ int      bsp_spi_slave_start(const uint8_t *tx, uint16_t tx_len);
         frame. len must be 1..64. ---- */
 int      bsp_spi_slave_update_tx(const uint8_t *tx, uint16_t tx_len);
 
-/* ---- Slave: select reply mode (RAW / REG). REG mode frame format:
-        byte 0 = command: bit7 = R/W (1 = read, 0 = write), bits6..0 = register
-        address (0..63). Write: following bytes are written to the register
-        file with auto-increment. Read: byte 1 is a dummy (slave sends 0xFF),
-        bytes 2.. return register data with auto-increment; addresses >= 64
-        return 0xFF. ---- */
+/* ---- Slave: select reply mode (RAW / REG). REG mode uses SPI command
+        opcodes (same idea as W25Q Flash):
+          byte 0 = opcode: 0x02 = write registers, 0x03 = read registers
+          byte 1 = register address (0..63)
+          write: bytes 2.. are stored into the register file, auto-increment
+          read : byte 2 is a dummy byte (slave sends 0xFF), bytes 3.. return
+                 register data, auto-increment; address >= 64 returns 0xFF
+        ---- */
 int      bsp_spi_slave_set_mode(uint8_t mode);
 uint8_t  bsp_spi_slave_get_mode(void);
 

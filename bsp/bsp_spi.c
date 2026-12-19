@@ -43,7 +43,7 @@ static uint8_t g_slave_sent[BSP_SPI_DATA_MAX];
 static uint8_t g_slave_regs[BSP_SPI_SLAVE_MEM_SIZE];
 static uint8_t g_slave_regs_ready;
 static uint8_t g_slave_mode = BSP_SPI_SLAVE_MODE_REG;
-static volatile uint8_t g_slave_rw;          /* 0 = write, 1 = read        */
+static volatile uint8_t g_slave_op;          /* 0x02 write / 0x03 read     */
 static volatile uint8_t g_slave_read_addr;   /* next register to send      */
 static volatile uint8_t g_slave_write_addr;  /* next register to receive   */
 static volatile uint16_t g_slave_rx_count;
@@ -92,9 +92,9 @@ static void slave_prepare_frame(void)
 
     g_slave_rx_count = 0U;
     g_slave_overflow = 0U;
-    g_slave_rw = 0U;
-    g_slave_read_addr = 0U;
-    g_slave_write_addr = 0U;
+    g_slave_op = 0U;
+    g_slave_read_addr = BSP_SPI_SLAVE_MEM_SIZE;
+    g_slave_write_addr = BSP_SPI_SLAVE_MEM_SIZE;
 
     __HAL_SPI_ENABLE(&hspi2);
     if (g_slave_mode == BSP_SPI_SLAVE_MODE_REG)
@@ -543,11 +543,19 @@ void bsp_spi_irq_handler(void)
         {
             if (rx_index == 0U)
             {
-                g_slave_rw = (uint8_t)((value >> 7U) & 0x01U);
-                g_slave_read_addr = (uint8_t)(value & 0x7FU);
-                g_slave_write_addr = (uint8_t)(value & 0x7FU);
+                g_slave_op = value;
+                g_slave_read_addr = BSP_SPI_SLAVE_MEM_SIZE;
+                g_slave_write_addr = BSP_SPI_SLAVE_MEM_SIZE;
             }
-            else if ((g_slave_rw == 0U) &&
+            else if (rx_index == 1U)
+            {
+                if (value < BSP_SPI_SLAVE_MEM_SIZE)
+                {
+                    g_slave_read_addr = value;
+                    g_slave_write_addr = value;
+                }
+            }
+            else if ((g_slave_op == BSP_SPI_OP_WRITE_REGS) &&
                      (g_slave_write_addr < BSP_SPI_SLAVE_MEM_SIZE))
             {
                 g_slave_regs[g_slave_write_addr] = value;
@@ -563,7 +571,8 @@ void bsp_spi_irq_handler(void)
 
         if (g_slave_mode == BSP_SPI_SLAVE_MODE_REG)
         {
-            if ((g_slave_tx_index >= 2U) && (g_slave_rw != 0U) &&
+            if ((g_slave_op == BSP_SPI_OP_READ_REGS) &&
+                (g_slave_tx_index >= 3U) &&
                 (g_slave_read_addr < BSP_SPI_SLAVE_MEM_SIZE))
             {
                 next = g_slave_regs[g_slave_read_addr];
