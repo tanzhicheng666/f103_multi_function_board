@@ -343,6 +343,8 @@ int bsp_spi_slave_start(const uint8_t *tx, uint16_t tx_len)
 
 int bsp_spi_slave_update_tx(const uint8_t *tx, uint16_t tx_len)
 {
+    uint32_t primask;
+
     if ((g_initialized == 0U) || (g_role != BSP_SPI_ROLE_SLAVE))
     {
         g_last_error = BSP_SPI_ERR_STATE;
@@ -354,8 +356,20 @@ int bsp_spi_slave_update_tx(const uint8_t *tx, uint16_t tx_len)
         return -1;
     }
 
+    primask = __get_PRIMASK();
+    __disable_irq();
     memset(g_slave_tx, 0xFF, sizeof(g_slave_tx));
     memcpy(g_slave_tx, tx, tx_len);
+    /* Byte 0 was already preloaded into DR when the slave was armed. If no
+       frame is in progress, reload it so the next frame starts with the new
+       byte 0 (otherwise the stale preload, e.g. 0xFF, shifts out first and
+       the remaining bytes come from index 1, giving FF 02 03 04). */
+    if ((g_slave_mode == BSP_SPI_SLAVE_MODE_RAW) &&
+        (g_slave_rx_count == 0U))
+    {
+        slave_prepare_frame();
+    }
+    __set_PRIMASK(primask);
     g_last_error = BSP_SPI_ERR_NONE;
     return 0;
 }
