@@ -284,7 +284,7 @@ static uint8_t app_mfb_enter_mode(uint8_t mode)
  *============================================================================*/
 static void handle_sys_get_info(uint8_t seq)
 {
-    uint8_t resp[9];
+    uint8_t resp[10];
 
     resp[0] = MFB_STATUS_OK;
     resp[1] = MFB_PROTO_VERSION;
@@ -295,7 +295,8 @@ static void handle_sys_get_info(uint8_t seq)
     resp[6] = g_i2c_role;
     resp[7] = g_i2c_speed_code;
     resp[8] = g_i2c_own_addr7;
-    mfb_proto_send_frame(MFB_CMD_SYS_GET_INFO, seq, resp, 9U);
+    resp[9] = MFB_FW_VER_PATCH;
+    mfb_proto_send_frame(MFB_CMD_SYS_GET_INFO, seq, resp, 10U);
 }
 
 static void handle_mode_set(uint8_t seq, const uint8_t *payload, uint8_t len)
