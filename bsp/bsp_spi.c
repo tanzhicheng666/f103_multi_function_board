@@ -507,12 +507,37 @@ void bsp_spi_irq_handler(void)
         g_slave_events |= BSP_SPI_EVT_ERROR;
         if ((sr & SPI_SR_RXNE) != 0U)
         {
+            uint16_t rx_index = g_slave_rx_count;
+
             value = *dr;
             (void)hspi2.Instance->SR;
-            if (g_slave_rx_count < BSP_SPI_DATA_MAX)
+            if (rx_index < BSP_SPI_DATA_MAX)
             {
-                g_slave_rx[g_slave_rx_count] = value;
+                g_slave_rx[rx_index] = value;
                 g_slave_rx_count++;
+                if (g_slave_mode == BSP_SPI_SLAVE_MODE_REG)
+                {
+                    if (rx_index == 0U)
+                    {
+                        g_slave_op = value;
+                        g_slave_read_addr = BSP_SPI_SLAVE_MEM_SIZE;
+                        g_slave_write_addr = BSP_SPI_SLAVE_MEM_SIZE;
+                    }
+                    else if (rx_index == 1U)
+                    {
+                        if (value < BSP_SPI_SLAVE_MEM_SIZE)
+                        {
+                            g_slave_read_addr = value;
+                            g_slave_write_addr = value;
+                        }
+                    }
+                    else if ((g_slave_op == BSP_SPI_OP_WRITE_REGS) &&
+                             (g_slave_write_addr < BSP_SPI_SLAVE_MEM_SIZE))
+                    {
+                        g_slave_regs[g_slave_write_addr] = value;
+                        g_slave_write_addr++;
+                    }
+                }
             }
         }
         else
@@ -620,12 +645,37 @@ void bsp_spi_exti_handler(void)
     /* Rising edge: catch a byte whose RXNE has not been serviced yet. */
     if ((hspi2.Instance->SR & SPI_SR_RXNE) != 0U)
     {
+        uint16_t rx_index = g_slave_rx_count;
+
         value = *spi_dr();
         (void)hspi2.Instance->SR;
-        if (g_slave_rx_count < BSP_SPI_DATA_MAX)
+        if (rx_index < BSP_SPI_DATA_MAX)
         {
-            g_slave_rx[g_slave_rx_count] = value;
+            g_slave_rx[rx_index] = value;
             g_slave_rx_count++;
+            if (g_slave_mode == BSP_SPI_SLAVE_MODE_REG)
+            {
+                if (rx_index == 0U)
+                {
+                    g_slave_op = value;
+                    g_slave_read_addr = BSP_SPI_SLAVE_MEM_SIZE;
+                    g_slave_write_addr = BSP_SPI_SLAVE_MEM_SIZE;
+                }
+                else if (rx_index == 1U)
+                {
+                    if (value < BSP_SPI_SLAVE_MEM_SIZE)
+                    {
+                        g_slave_read_addr = value;
+                        g_slave_write_addr = value;
+                    }
+                }
+                else if ((g_slave_op == BSP_SPI_OP_WRITE_REGS) &&
+                         (g_slave_write_addr < BSP_SPI_SLAVE_MEM_SIZE))
+                {
+                    g_slave_regs[g_slave_write_addr] = value;
+                    g_slave_write_addr++;
+                }
+            }
         }
         else
         {
@@ -686,9 +736,11 @@ void HAL_SPI_MspInit(SPI_HandleTypeDef *hspi)
             gpio.Pull = GPIO_PULLUP;
             HAL_GPIO_Init(GPIOB, &gpio);
 
+            /* Pull-ups keep SCK/MOSI inactive when the master is powered
+               off / disconnected, reducing noise-triggered fake clocks. */
             gpio.Pin = GPIO_PIN_13 | GPIO_PIN_15;
             gpio.Mode = GPIO_MODE_INPUT;
-            gpio.Pull = GPIO_NOPULL;
+            gpio.Pull = GPIO_PULLUP;
             HAL_GPIO_Init(GPIOB, &gpio);
 
             /* MISO is driven by the slave. */
