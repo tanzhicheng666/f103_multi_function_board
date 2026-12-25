@@ -76,8 +76,9 @@ int      bsp_i2c_master_write(uint8_t addr7, const uint8_t *data, uint16_t len,
 int      bsp_i2c_master_read(uint8_t addr7, uint8_t *data, uint16_t len,
                              uint32_t timeout_ms);
 
-/* ---- Master: combined write-then-read. write_data is a 1 or 2 byte register
-        address (16-bit address is big-endian); sent with a repeated start. ---- */
+/* ---- Master: combined write-then-read (repeated start). The write phase is
+        1 or 2 bytes opaque to the master; an MFB slave treats byte 0 as the
+        8-bit register pointer and any byte 1 as data written at that pointer. ---- */
 int      bsp_i2c_master_write_read(uint8_t addr7,
                                    const uint8_t *write_data,
                                    uint16_t write_len,
@@ -117,6 +118,11 @@ const uint8_t *bsp_i2c_slave_get_tx_data(void);
 
 /* ---- Recover from a bus error / stuck SCL by re-initialising I2C1. ---- */
 void     bsp_i2c_recover(void);
+
+/* ---- Master: clear a stale BUSY flag (both lines released) or a non-READY
+        state before a transfer. A peer's pin re-init can glitch the bus and
+        leave BUSY latched; HAL would otherwise time out before START. ---- */
+void     bsp_i2c_master_prepare(void);
 
 #endif /* __BSP_I2C_H */
 

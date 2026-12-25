@@ -25,6 +25,9 @@ I2C_HandleTypeDef hi2c1;
 /* ---- Slave register file: 64 bytes, 8-bit register pointer ---- */
 #define BSP_I2C_SLAVE_MEM_SIZE   64U
 
+/* ---- Master: attempts per transfer on bus errors (not on NACK) ---- */
+#define BSP_I2C_MASTER_RETRY     2U
+
 /* ---- Runtime configuration ---- */
 static uint8_t  g_initialized;
 static uint8_t  g_role = BSP_I2C_ROLE_MASTER;
@@ -195,6 +198,37 @@ uint8_t bsp_i2c_is_ready(void)
 }
 
 /*==============================================================================
+ *  Function: void bsp_i2c_master_prepare(void)
+ *  brief:    Clear a stale BUSY flag (SCL/SDA both released) or a non-READY
+ *            HAL state before a master transfer. A peer's pin re-init can
+ *            glitch the bus and leave BUSY latched; HAL would otherwise
+ *            time out before generating START.
+ *============================================================================*/
+void bsp_i2c_master_prepare(void)
+{
+    uint8_t lines_idle;
+    uint8_t stale;
+
+    if ((g_initialized == 0U) || (g_role != BSP_I2C_ROLE_MASTER))
+    {
+        return;
+    }
+    lines_idle = (uint8_t)((HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_7) == GPIO_PIN_SET) &&
+                           (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_6) == GPIO_PIN_SET));
+    stale = (uint8_t)((__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY) != RESET) ||
+                      (__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BERR) != RESET) ||
+                      (__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_ARLO) != RESET) ||
+                      (__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_OVR) != RESET) ||
+                      (__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_AF) != RESET) ||
+                      ((hi2c1.Instance->CR1 & I2C_CR1_SWRST) != 0U));
+    if ((hi2c1.State != HAL_I2C_STATE_READY) ||
+        ((stale != 0U) && (lines_idle != 0U)))
+    {
+        bsp_i2c_recover();
+    }
+}
+
+/*==============================================================================
  *  Master API
  *============================================================================*/
 int bsp_i2c_master_write(uint8_t addr7, const uint8_t *data, uint16_t len,
@@ -202,6 +236,7 @@ int bsp_i2c_master_write(uint8_t addr7, const uint8_t *data, uint16_t len,
 {
     HAL_StatusTypeDef status;
     uint8_t error;
+    uint8_t attempt;
 
     if (g_initialized == 0U || g_role != BSP_I2C_ROLE_MASTER)
     {
@@ -214,16 +249,26 @@ int bsp_i2c_master_write(uint8_t addr7, const uint8_t *data, uint16_t len,
         return -1;
     }
 
-    status = HAL_I2C_Master_Transmit(&hi2c1, (uint16_t)((uint16_t)addr7 << 1),
-                                     (uint8_t *)data, len, timeout_ms);
-    error = map_hal_error(status, hi2c1.ErrorCode);
-    g_last_error = error;
-    if (error != BSP_I2C_ERR_NONE)
+    error = BSP_I2C_ERR_BUS;
+    for (attempt = 0U; attempt < BSP_I2C_MASTER_RETRY; attempt++)
     {
+        bsp_i2c_master_prepare();
+        status = HAL_I2C_Master_Transmit(&hi2c1,
+                                         (uint16_t)((uint16_t)addr7 << 1),
+                                         (uint8_t *)data, len, timeout_ms);
+        error = map_hal_error(status, hi2c1.ErrorCode);
+        if (error == BSP_I2C_ERR_NONE)
+        {
+            break;
+        }
         bsp_i2c_recover();
-        return -1;
+        if (error == BSP_I2C_ERR_NACK)
+        {
+            break;              /* valid answer from the device */
+        }
     }
-    return 0;
+    g_last_error = error;
+    return (error == BSP_I2C_ERR_NONE) ? 0 : -1;
 }
 
 int bsp_i2c_master_read(uint8_t addr7, uint8_t *data, uint16_t len,
@@ -231,6 +276,7 @@ int bsp_i2c_master_read(uint8_t addr7, uint8_t *data, uint16_t len,
 {
     HAL_StatusTypeDef status;
     uint8_t error;
+    uint8_t attempt;
 
     if (g_initialized == 0U || g_role != BSP_I2C_ROLE_MASTER)
     {
@@ -243,16 +289,26 @@ int bsp_i2c_master_read(uint8_t addr7, uint8_t *data, uint16_t len,
         return -1;
     }
 
-    status = HAL_I2C_Master_Receive(&hi2c1, (uint16_t)((uint16_t)addr7 << 1),
-                                    data, len, timeout_ms);
-    error = map_hal_error(status, hi2c1.ErrorCode);
-    g_last_error = error;
-    if (error != BSP_I2C_ERR_NONE)
+    error = BSP_I2C_ERR_BUS;
+    for (attempt = 0U; attempt < BSP_I2C_MASTER_RETRY; attempt++)
     {
+        bsp_i2c_master_prepare();
+        status = HAL_I2C_Master_Receive(&hi2c1,
+                                        (uint16_t)((uint16_t)addr7 << 1),
+                                        data, len, timeout_ms);
+        error = map_hal_error(status, hi2c1.ErrorCode);
+        if (error == BSP_I2C_ERR_NONE)
+        {
+            break;
+        }
         bsp_i2c_recover();
-        return -1;
+        if (error == BSP_I2C_ERR_NACK)
+        {
+            break;              /* valid answer from the device */
+        }
     }
-    return 0;
+    g_last_error = error;
+    return (error == BSP_I2C_ERR_NONE) ? 0 : -1;
 }
 
 int bsp_i2c_master_write_read(uint8_t addr7,
@@ -262,6 +318,7 @@ int bsp_i2c_master_write_read(uint8_t addr7,
 {
     HAL_StatusTypeDef status;
     uint8_t error;
+    uint8_t attempt;
     uint16_t dev_addr;
     uint16_t mem_addr;
     uint16_t mem_size;
@@ -291,17 +348,25 @@ int bsp_i2c_master_write_read(uint8_t addr7,
                               (uint16_t)write_data[1]);
         mem_size = I2C_MEMADD_SIZE_16BIT;
     }
-    status = HAL_I2C_Mem_Read(&hi2c1, dev_addr, mem_addr, mem_size,
-                              read_data, read_len, timeout_ms);
-
-    error = map_hal_error(status, hi2c1.ErrorCode);
-    g_last_error = error;
-    if (error != BSP_I2C_ERR_NONE)
+    error = BSP_I2C_ERR_BUS;
+    for (attempt = 0U; attempt < BSP_I2C_MASTER_RETRY; attempt++)
     {
+        bsp_i2c_master_prepare();
+        status = HAL_I2C_Mem_Read(&hi2c1, dev_addr, mem_addr, mem_size,
+                                  read_data, read_len, timeout_ms);
+        error = map_hal_error(status, hi2c1.ErrorCode);
+        if (error == BSP_I2C_ERR_NONE)
+        {
+            break;
+        }
         bsp_i2c_recover();
-        return -1;
+        if (error == BSP_I2C_ERR_NACK)
+        {
+            break;              /* valid answer from the device */
+        }
     }
-    return 0;
+    g_last_error = error;
+    return (error == BSP_I2C_ERR_NONE) ? 0 : -1;
 }
 
 /*==============================================================================

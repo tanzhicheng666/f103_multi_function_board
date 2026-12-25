@@ -354,6 +354,13 @@ static void handle_i2c_set_role(uint8_t seq, const uint8_t *payload,
         send_status(MFB_CMD_I2C_SET_ROLE, seq, MFB_STATUS_INVALID_PARAM);
         return;
     }
+    /* Same role: keep the running listener / bus state, no DeInit/Init
+       (re-init while listening disturbs the bus, BUG-002). */
+    if (role == g_i2c_role)
+    {
+        send_status(MFB_CMD_I2C_SET_ROLE, seq, MFB_STATUS_OK);
+        return;
+    }
 
     if (bsp_i2c_configure(role, i2c_speed_hz_from_code(g_i2c_speed_code),
                           g_i2c_own_addr7) != 0)
@@ -405,6 +412,12 @@ static void handle_i2c_set_config(uint8_t seq, const uint8_t *payload,
         send_status(MFB_CMD_I2C_SET_CONFIG, seq, MFB_STATUS_INVALID_PARAM);
         return;
     }
+    /* Same speed and address: nothing to reconfigure (BUG-002). */
+    if ((speed_code == g_i2c_speed_code) && (own_addr == g_i2c_own_addr7))
+    {
+        send_status(MFB_CMD_I2C_SET_CONFIG, seq, MFB_STATUS_OK);
+        return;
+    }
 
     if (bsp_i2c_configure(g_i2c_role, i2c_speed_hz_from_code(speed_code),
                           own_addr) != 0)
@@ -454,10 +467,7 @@ static void handle_i2c_scan(uint8_t seq, const uint8_t *payload, uint8_t len)
         return;
     }
 
-    if (hi2c1.State != HAL_I2C_STATE_READY)
-    {
-        bsp_i2c_recover();
-    }
+    bsp_i2c_master_prepare();
 
     resp[0] = MFB_STATUS_OK;
     memset(&resp[1], 0, MFB_SCAN_BITMAP_BYTES);
@@ -592,8 +602,9 @@ static void handle_i2c_master_wr_read(uint8_t seq, const uint8_t *payload,
     addr = payload[0];
     write_len = payload[1];
     read_len = payload[2];
-    /* Write phase is a 1 or 2 byte register address (16-bit is big-endian)
-       and always uses a repeated start; longer writes are not supported. */
+    /* Write phase is 1 or 2 bytes (opaque to the master; MFB slave: 8-bit
+       pointer + optional data byte) and always uses a repeated start;
+       longer writes are not supported. */
     if ((addr > 0x7FU) || (write_len == 0U) || (write_len > 2U) ||
         (read_len == 0U) || (read_len > MFB_I2C_DATA_MAX) ||
         (len < (uint8_t)(3U + write_len)))
