@@ -79,8 +79,12 @@ static uint8_t map_hal_error(HAL_StatusTypeDef status, uint32_t error_code)
 /*==============================================================================
  *  Function: int bsp_i2c_configure(uint8_t role, uint32_t speed_hz,
  *                                  uint8_t own_addr7)
- *  brief:    Runtime role/config switch: DeInit -> Init -> rebuild. Also resets
- *            slave events/buffers. Returns 0 on success, -1 on failure.
+ *  brief:    Runtime role/config switch. First call after power-up or after
+ *            bsp_i2c_deinit(): full Init with MspInit. Later calls: soft
+ *            reconfig that keeps the I2C clock, GPIO and NVIC untouched
+ *            (HAL_I2C_Init only SWRSTs and reprograms the registers), so
+ *            PB6/PB7 are never re-driven and the bus sees no glitch.
+ *            Also resets slave events/buffers. Returns 0 on success.
  *============================================================================*/
 int bsp_i2c_configure(uint8_t role, uint32_t speed_hz, uint8_t own_addr7)
 {
@@ -97,8 +101,11 @@ int bsp_i2c_configure(uint8_t role, uint32_t speed_hz, uint8_t own_addr7)
 
     if (g_initialized != 0U)
     {
-        (void)HAL_I2C_DeInit(&hi2c1);
-        g_initialized = 0U;
+        /* Soft reconfig: do NOT HAL_I2C_DeInit() here. A full DeInit/Init
+           calls MspDeInit/MspInit, which toggles PB6/PB7 and glitches the
+           bus (BUG-002 root cause). Keep State != RESET so the following
+           HAL_I2C_Init() skips MspInit and only does SWRST + reprogram. */
+        hi2c1.State = HAL_I2C_STATE_READY;
     }
 
     g_slave_rx = NULL;
